@@ -29,7 +29,28 @@ nav button{flex:1;background:none;color:var(--mute);font-size:12px;padding:8px 0
 .mute{color:var(--mute)}
 #v{position:sticky;top:env(safe-area-inset-top);z-index:2;background:var(--bg)}video{width:100%;aspect-ratio:16/9;background:#000;display:block}
 #ask{position:fixed;left:8px;right:8px;bottom:calc(72px + env(safe-area-inset-bottom));z-index:9;background:var(--card);border-radius:16px;padding:16px;box-shadow:0 8px 40px #000}#ask input{background:var(--bg)}.chip{margin:0 6px 8px 0;background:var(--card);color:var(--ink)}
-.filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.filters{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}.filters label{display:flex;flex-direction:column;gap:5px;min-width:0}.filters select[multiple]{border-radius:12px;min-height:120px}
+
+:focus-visible{outline:3px solid var(--hi)!important;outline-offset:3px}
+button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{position:relative;z-index:3}
+button:disabled{opacity:.45}
+@media(min-width:760px){
+ body{padding:24px 30px 40px 250px;font-size:16px}
+ nav{top:0;bottom:0;left:0;right:auto;width:220px;display:flex;flex-direction:column;justify-content:flex-start;gap:8px;padding:28px 14px;border-top:0;border-right:1px solid var(--card)}
+ nav button{flex:0 0 auto;text-align:left;font-size:15px;padding:14px 18px;border-radius:10px}
+ nav button.on{box-shadow:inset 4px 0 var(--hi);background:var(--card)}
+ h1{font-size:34px}.hero{margin:0;min-height:58vh;border-radius:16px;padding:28px}
+ .grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
+ .row{margin:0;padding:0;gap:14px}.row .p{flex:0 0 165px}
+ .p{border-radius:10px;transition:transform .16s,outline-color .16s}.p:hover{transform:scale(1.035)}
+ .filters{grid-template-columns:repeat(4,minmax(0,1fr))}
+ #ask{left:auto;right:24px;bottom:24px;width:min(520px,calc(100vw - 280px))}
+}
+@media(min-width:1200px){body{padding-left:270px;padding-right:48px}nav{width:240px}.row .p{flex-basis:185px}.hero{min-height:65vh}}
+@media(min-width:1500px){.grid{grid-template-columns:repeat(auto-fill,minmax(175px,1fr))}}
+@media(orientation:landscape) and (min-width:900px){.hero{min-height:72vh}}
+@media(prefers-reduced-motion:reduce){.p{transition:none}}
+
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
@@ -42,11 +63,21 @@ const app=document.getElementById('app');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const load=k=>{try{return JSON.parse(localStorage.getItem(k))||[]}catch{return[]}};
 const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const progress=()=>{const x=load('progress');return Array.isArray(x)?{}:x};
+const putProgress=(id,v)=>{const p=progress();p[id]={...(p[id]||{}),...v,updated:Date.now()};save('progress',p)};
+const localPosition=(id,vid)=>progress()[id]?.[vid]||null;
+const localFinish=c=>{const p=progress(),old=p[c.meta.id]||{};old.meta={name:c.meta.name,type:c.meta.type,poster:c.meta.poster||''};old[c.vid]={...(old[c.vid]||{}),position:0,duration:old[c.vid]?.duration||0,finished:true,updated:Date.now()};old.lastVideo=c.vid;old.finishedAt=Date.now();p[c.meta.id]=old;save('progress',p)};
+const addonStore=()=>load('addonsByAccount')||{};
+const addonScope=()=>key()||'__guest__';
+const accountAddons=()=>{const all=addonStore(),scope=addonScope();return Object.prototype.hasOwnProperty.call(all,scope)?all[scope]:(scope==='__guest__'?(load('addons')||[]):[])};
+const setAccountAddons=a=>{const all=addonStore();all[addonScope()]=a;save('addonsByAccount',all)};
+const migrateAddons=()=>{const all=addonStore(),scope=addonScope();if(scope==='__guest__'||all[scope])return;if(!load('addonsMigrated')[0]){all[scope]=load('addons').filter(a=>!a.synced);save('addonsMigrated',[true]);save('addons',[])}else all[scope]=[];save('addonsByAccount',all)};
 const get=async u=>{const r=await fetch(u,{signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error(r.status);return r.json()};
 let items={},turn=0,cur=null,queue=Promise.resolve();
 
 const api=async(path,body)=>{const r=await fetch('https://api.strem.io/api/'+path,{method:'POST',body:JSON.stringify(body)});const j=await r.json();if(j.error)throw Error(j.error.message);return j.result};
 const key=()=>load('auth')[0];
+if(key())migrateAddons();
 async function pull(id){
  const r=await api('datastoreGet',{authKey:key(),collection:'libraryItem',ids:[id],all:false});return r[0];
 }
@@ -63,9 +94,9 @@ function write(c,change){
  queue=job.catch(()=>{});return job;
 }
 async function finish(c){
- // Trakt history is independent of Stremio progress saving.
+ localFinish(c);
  traktAdd(c);
- await write(c,st=>{
+ if(key())await write(c,st=>{
   const next=c.eps[c.eps.findIndex(e=>e.id===c.vid)+1];
   if(c.meta.type==='movie'){st.timesWatched=(st.timesWatched||0)+1;st.flaggedWatched=1;st.timeOffset=0;st.video_id=c.vid}
   else{st.video_id=next?next.id:c.vid;st.timeOffset=next?1:0;st.duration=0}
@@ -85,10 +116,12 @@ async function token(){
 function traktAdd(c){
  if(!load('trakt')[0])return;
  if(!/^tt\d+$/.test(c.meta.id)){save('terr',['This title has no IMDb ID, so Trakt could not match it.']);return;}
+ const dedupe=c.meta.id+':'+(c.meta.type==='movie'?'movie':c.vid);
+ if(load('traktSent').includes(dedupe))return;
  const item={ids:{imdb:c.meta.id}},at=new Date().toISOString();let body;
  if(c.meta.type==='movie')body={movies:[{...item,watched_at:at}]};
  else{const e=c.eps.find(x=>x.id===c.vid);if(!e)return;body={shows:[{...item,seasons:[{number:e.season,episodes:[{number:e.episode,watched_at:at}]}]}]}}
- save('tq',[...load('tq'),body]);flush();
+ save('traktSent',[...load('traktSent'),dedupe]);save('traktSent',[...load('traktSent'),dedupe]);save('tq',[...load('tq'),body]);flush();
 }
 let flushing=false;
 // Unsent history stays queued and is retried the next time the app opens.
@@ -138,24 +171,26 @@ function traktUI(){
 const note=t=>{const n=document.getElementById('note');if(n)n.textContent=t};
 async function play(url){
  const c={...cur},box=document.getElementById('v');let start=0,last=0,done=false,ready=false;
- try{if(key()){const st=(await pull(c.meta.id))?.state;if(st?.video_id===c.vid)start=st.timeOffset/1000}}catch{note("Couldn't read your position. Starting from the beginning.")}
+ const lp=localPosition(c.meta.id,c.vid);if(lp&&!lp.finished)start=Number(lp.position)||0;
+ if(!lp&&key()){try{const st=(await pull(c.meta.id))?.state;if(st?.video_id===c.vid)start=st.timeOffset/1000}catch{note("Stremio position unavailable; using Marquee progress.")}}
  box.innerHTML=`<video controls autoplay playsinline src="${esc(url)}"></video>`;box.scrollIntoView();
  const v=box.firstChild;
  v.onloadedmetadata=()=>{if(start>1&&start<v.duration*.95)v.currentTime=start;ready=true};
  const keep=()=>{
-  if(!ready||done||!isFinite(v.duration)||v.currentTime<10)return;
-  last=Date.now();const t=v.currentTime,d=v.duration;let job;
-  if(t>d*.95){done=true;job=finish(c)}
-  else job=write(c,st=>{st.timeOffset=Math.round(t*1000);st.duration=Math.round(d*1000);st.video_id=c.vid});
-  job.catch(()=>note("Couldn't save your position to Stremio."));
+  if(!ready||done||!isFinite(v.duration)||v.currentTime<3)return;
+  last=Date.now();const t=v.currentTime,d=v.duration;
+  if(t>d*.95){done=true;finish(c).catch(()=>note("Finished locally; Stremio sync may need retry."));}
+  else{
+   putProgress(c.meta.id,{meta:{name:c.meta.name,type:c.meta.type,poster:c.meta.poster||''},[c.vid]:{position:Math.round(t),duration:Math.round(d),finished:false},lastVideo:c.vid});
+   if(key())write(c,st=>{st.timeOffset=Math.round(t*1000);st.duration=Math.round(d*1000);st.video_id=c.vid}).catch(()=>note("Saved in Marquee; Stremio sync failed."));
+  }
  };
- v.ontimeupdate=()=>{if(Date.now()-last>30000)keep()};
- v.onpause=keep;v.onended=keep;
+ v.ontimeupdate=()=>{if(Date.now()-last>15000)keep()};
+ v.onpause=keep;v.onended=()=>{if(!done){done=true;finish(c).catch(()=>note("Saved locally; Stremio sync may need retry."))}};
 }
-
 function ask(){
  const c=load('pending')[0];
- if(!c||!key()||document.getElementById('ask'))return;
+ if(!c||document.getElementById('ask'))return;
 
  const d=document.createElement('div');
  d.id='ask';
@@ -201,9 +236,9 @@ function ask(){
   try{
    await job();
    close();
-   sync().catch(()=>{});
+   if(key())sync().catch(()=>{});
   }catch{
-   q('#ae').textContent="Couldn't save to Stremio. Try again.";
+   q('#ae').textContent=key()?"Saved locally, but Stremio could not be updated. Try again.":"Couldn't save locally. Try again.";
   }
  };
 
@@ -238,14 +273,10 @@ function ask(){
   if(c.mins&&totalSeconds>c.mins*60*.95)
    return send(()=>finish(c));
 
-  send(()=>write(c,st=>{
-   st.timeOffset=totalSeconds*1000;
-
-   if(st.video_id!==c.vid||!st.duration)
-    st.duration=(c.mins||0)*60000;
-
-   st.video_id=c.vid;
-  }));
+  send(async()=>{
+   putProgress(c.meta.id,{meta:{name:c.meta.name,type:c.meta.type,poster:c.meta.poster||''},[c.vid]:{position:totalSeconds,duration:(c.mins||0)*60,finished:false},lastVideo:c.vid});
+   if(key())await write(c,st=>{st.timeOffset=totalSeconds*1000;if(st.video_id!==c.vid||!st.duration)st.duration=(c.mins||0)*60000;st.video_id=c.vid;});
+  });
  };
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)ask()});
@@ -256,7 +287,7 @@ async function sync(){
   api('addonCollectionGet',{type:'AddonCollectionGet',authKey,update:true}),
   api('datastoreGet',{authKey,collection:'libraryItem',ids:[],all:true})]);
  const remote=c.addons.filter(a=>/^https:.*\/manifest\.json$/.test(a.transportUrl)).map(a=>({name:a.manifest.name,base:a.transportUrl.slice(0,-14),synced:true}));
- save('addons',[...remote,...load('addons').filter(a=>!a.synced&&!remote.some(r=>r.base===a.base))]);
+ setAccountAddons([...remote,...accountAddons().filter(a=>!a.synced&&!remote.some(r=>r.base===a.base))]);
  const conv=x=>({id:x._id,name:x.name,type:x.type,poster:x.poster,at:x.state?.timeOffset||0,vid:x.state?.video_id,when:x.state?.lastWatched||''});
  save('library',lib.filter(x=>!x.removed).map(conv));
  save('continue',lib.filter(x=>x.state?.timeOffset>0).map(conv).sort((a,b)=>b.when.localeCompare(a.when)).slice(0,20));
@@ -272,8 +303,18 @@ const views={
   if(t!==turn)return;
   const h=m.metas[0];items[h.id]=h;
   const connected=!!load('trakt')[0];
-  app.innerHTML=`<div class="hero" style="--art:url('${encodeURI(h.background||'https://images.metahub.space/background/medium/'+h.id+'/img').replace(/'/g,'%27')}')"><h1>${esc(h.name)}</h1><button data-id="${esc(h.id)}">Watch</button><button data-v="account" class="chip">${connected?'Manage Trakt connection':'Connect Trakt'}</button></div>${load('continue').length?`<h2>Continue watching</h2><div class="row">${list(load('continue'))}</div>`:''}<p><button data-v="browse">Browse, sort and filter</button></p><section id="discover"><h2>${connected?'Trending movies':'Popular movies'}</h2><div class="row">${list(m.metas.slice(0,12))}</div><h2>${connected?'Trending shows':'Popular shows'}</h2><div class="row">${list(s.metas.slice(0,12))}</div><h2>More movies</h2><div class="row">${list(m.metas.slice(12,24))}</div><h2>More shows</h2><div class="row">${list(s.metas.slice(12,24))}</div></section>`;
-  const seasonal=document.createElement('section');seasonal.id='holiday';seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><p class="mute">Finding seasonal favorites…</p>';document.getElementById('discover').after(seasonal);
+  app.innerHTML=`<div class="hero" style="--art:url('${encodeURI(h.background||'https://images.metahub.space/background/medium/'+h.id+'/img').replace(/'/g,'%27')}')"><h1>${esc(h.name)}</h1><button data-id="${esc(h.id)}">Watch</button><button data-v="account" class="chip">${connected?'Manage Trakt connection':'Connect Trakt'}</button></div>${(load('continue').length||Object.keys(progress()).length)?`<h2>Continue watching</h2><div class="row">${list([...load('continue'),...Object.entries(progress()).filter(([id,v])=>Object.values(v).some(x=>x&&typeof x==='object'&&x.position>0&&!x.finished)).map(([id,v])=>({id,name:v.meta?.name||items[id]?.name||id,type:v.meta?.type||items[id]?.type||'movie',poster:v.meta?.poster||items[id]?.poster||''})).filter(x=>!load('continue').some(y=>y.id===x.id))])}</div>`:''}<p><button data-v="browse">Browse, sort and filter</button></p><section id="discover"><h2>${connected?'Trending movies':'Popular movies'}</h2><div class="row">${list(m.metas.slice(0,12))}</div><h2>${connected?'Trending shows':'Popular shows'}</h2><div class="row">${list(s.metas.slice(0,12))}</div><h2>More movies</h2><div class="row">${list(m.metas.slice(12,24))}</div><h2>More shows</h2><div class="row">${list(s.metas.slice(12,24))}</div></section>`;
+  if(load('tmdb')[0]){
+    const extras=document.createElement('section');extras.id='marquee-recs';extras.innerHTML='<h2>More to discover</h2><p class="mute">Loading curated collections…</p>';document.getElementById('discover').after(extras);
+    Promise.all([tmdb('movie/now_playing',{page:1}),tmdb('movie/upcoming',{page:1}),tmdb('tv/top_rated',{page:1}),tmdb('movie/top_rated',{page:1}),tmdb('discover/movie',{sort_by:'vote_average.desc','vote_count.gte':30,'vote_count.lte':1500,'vote_average.gte':7,page:1})]).then(rows=>{
+     if(t!==turn||!extras.isConnected)return;
+     const sections=[['Now playing',rows[0],'movie'],['Coming soon',rows[1],'movie'],['Top-rated series',rows[2],'tv'],['Top-rated movies',rows[3],'movie'],['Hidden gems',rows[4],'movie']];
+     extras.innerHTML=sections.map(([name,r,kind])=>{const cards=(r.results||[]).slice(0,12);return `<h2>${name}</h2><div class="row">${cards.map(x=>`<button class="p" data-tmdb="${+x.id}" data-kind="${kind}" aria-label="${esc(x.title||x.name)}">${x.poster_path?`<img loading="lazy" src="https://image.tmdb.org/t/p/w342${esc(x.poster_path)}" alt="">`:esc(x.title||x.name)}</button>`).join('')}</div>`}).join('');
+    }).catch(()=>{if(extras.isConnected)extras.remove()});
+    const recent=Object.entries(progress()).sort((a,b)=>(b[1]?.updated||0)-(a[1]?.updated||0)).find(([id,v])=>/^tt\d+$/.test(id));
+    if(recent){(async()=>{try{const found=await tmdb('find/'+recent[0],{external_source:'imdb_id'});const match=found.movie_results?.[0]||found.tv_results?.[0];if(!match||!extras.isConnected)return;const kind=found.movie_results?.length?'movie':'tv';const rec=await tmdb(kind+'/'+match.id+'/recommendations',{page:1});if(!extras.isConnected||t!==turn)return;const cards=(rec.results||[]).slice(0,12);const row=cards.map(x=>`<button class="p" data-tmdb="${+x.id}" data-kind="${kind}" aria-label="${esc(x.title||x.name)}">${x.poster_path?`<img loading="lazy" src="https://image.tmdb.org/t/p/w342${esc(x.poster_path)}" alt="">`:esc(x.title||x.name)}</button>`).join('');extras.insertAdjacentHTML('afterbegin','<h2>Because you watched '+esc(match.title||match.name)+'</h2><div class="row">'+row+'</div>')}catch{}})()}
+   }
+   const seasonal=document.createElement('section');seasonal.id='holiday';seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><p class="mute">Finding seasonal favorites…</p>';document.getElementById('discover').after(seasonal);
   get(`${META}/catalog/movie/top/search=christmas.json`).then(r=>{if(t!==turn||!document.getElementById('holiday'))return;const seen=new Set();const picks=(r.metas||[]).filter(x=>{const genres=(x.genre||[]).map(g=>String(g).toLowerCase());const name=String(x.name||'').toLowerCase();const seasonal=/christmas|holiday|santa|winter|noel|nutcracker/.test(name);const family=genres.some(g=>['family','animation','kids'].includes(g));if(!seasonal||(!family&&!genres.includes('adventure')))return false;if(seen.has(x.id))return false;seen.add(x.id);return true}).slice(0,12);seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><div class="row">'+(picks.length?list(picks):'<p class="mute">Seasonal picks will appear here when available.</p>')+'</div>'}).catch(()=>{if(t===turn&&document.getElementById('holiday'))seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><p class="mute">Seasonal picks are temporarily unavailable.</p>'});
   // Trakt discovery is an enhancement; the Cinemeta rows remain available if Trakt is not connected or unavailable.
   const tk=load('trakt')[0];if(!tk)return;
@@ -281,12 +322,12 @@ const views={
   try{
    const auth=await token();if(!auth||t!==turn)return;
    const traktGet=async path=>{const r=await fetch('https://api.trakt.tv/'+path,{headers:{'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':auth.id,Authorization:'Bearer '+auth.access}});if(!r.ok)throw Error('Trakt '+r.status);return r.json()};
-   const [tm,ts,am,as]=await Promise.all([traktGet('movies/trending?limit=12'),traktGet('shows/trending?limit=12'),traktGet('movies/anticipated?limit=12'),traktGet('shows/anticipated?limit=12')]);
-   const metas=async(type,rows)=>{const ids=rows.map(x=>(x.movie||x.show)?.ids?.imdb).filter(x=>/^tt\d+$/.test(x));const found=await Promise.all(ids.map(async id=>{try{return (await get(`${META}/meta/${type}/${id}.json`)).meta}catch{return null}}));return found.filter(Boolean)};
-   const [tmv,tsv,amv,asv]=await Promise.all([metas('movie',tm),metas('series',ts),metas('movie',am),metas('series',as)]);
+   const [tm,ts,am,as,rm,rs]=await Promise.all([traktGet('movies/trending?limit=12'),traktGet('shows/trending?limit=12'),traktGet('movies/anticipated?limit=12'),traktGet('shows/anticipated?limit=12'),traktGet('recommendations/movies?limit=12'),traktGet('recommendations/shows?limit=12')]);
+   const metas=async(type,rows)=>{const ids=rows.map(x=>(x.movie||x.show||x)?.ids?.imdb).filter(x=>/^tt\d+$/.test(x));const found=await Promise.all(ids.map(async id=>{try{return (await get(`${META}/meta/${type}/${id}.json`)).meta}catch{return null}}));return found.filter(Boolean)};
+   const [tmv,tsv,amv,asv,rmv,rsv]=await Promise.all([metas('movie',tm),metas('series',ts),metas('movie',am),metas('series',as),metas('movie',rm),metas('series',rs)]);
    if(t!==turn||!discover)return;
    const section=(heading,arr)=>`<h2>${heading}</h2><div class="row">${arr.length?list(arr):'<p class="mute">No titles available right now.</p>'}</div>`;
-   discover.innerHTML=section('Trending movies',tmv)+section('Trending shows',tsv)+section('Most anticipated movies',amv)+section('Most anticipated shows',asv);
+   discover.innerHTML=section('Recommended for you',rmv)+section('Trending movies',tmv)+section('Trending shows',tsv)+section('Most anticipated movies',amv)+section('Most anticipated shows',asv)+section('Recommended series',rsv);
   }catch(e){if(t===turn&&discover)discover.insertAdjacentHTML('beforeend','<p class="mute">Trakt discovery is temporarily unavailable. Showing popular titles instead.</p>')}
  },
  search(){
@@ -302,19 +343,33 @@ const views={
  },
  saved(){const own=load('saved'),a=[...own,...load('library').filter(x=>!own.some(o=>o.id===x.id))];app.innerHTML='<h1>Saved</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Open a title and tap Save to keep it here.</p>')},
  account(){
-  app.innerHTML='<h1>Account</h1>'+(key()?'<p><button id="now">Sync now</button> <button id="out">Sign out</button></p>':'<form id="f"><p><input id="em" type="email" placeholder="Stremio email" required></p><p><input id="pw" type="password" placeholder="Password" required></p><button>Sign in and sync</button></form>')+'<p id="msg" class="mute"></p>';
+  app.innerHTML='<h1>Account</h1>'+(key()?'<p><button id="now">Sync now</button> <button id="out">Sign out</button></p>':'<form id="f"><p><input id="em" type="email" placeholder="Stremio email" required></p><p><input id="pw" type="password" placeholder="Password" required></p><button>Sign in and sync</button></form>')+'<p id="msg" class="mute"></p><section class="item"><h2>Marquee backup</h2><p class="mute">Export local watch progress, saved titles, search history and account-scoped add-ons. Sign-in tokens and API keys are excluded.</p><p><button id="export">Export backup</button></p><p><input id="importfile" type="file" accept="application/json,.json"></p><button id="import">Import backup</button><p id="backupmsg" class="mute"></p></section>';
   const run=async()=>{msg.textContent='Syncing…';try{await sync();msg.textContent='Synced.'}catch(e){msg.textContent='Sync failed: '+e.message}};
-  if(key()){now.onclick=run;out.onclick=()=>{['auth','library','continue'].forEach(k=>save(k,[]));save('addons',load('addons').filter(a=>!a.synced));views.account()}}
+  document.getElementById('export').onclick=()=>{
+   const data={format:'Marquee backup',version:1,created:new Date().toISOString(),progress:progress(),saved:load('saved'),history:load('history'),addonsByAccount:addonStore()};
+   const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='marquee-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();URL.revokeObjectURL(url);
+   document.getElementById('backupmsg').textContent='Backup exported.';
+  };
+  document.getElementById('import').onclick=async()=>{
+   const f=document.getElementById('importfile').files[0],m=document.getElementById('backupmsg');if(!f){m.textContent='Choose a Marquee backup JSON file first.';return}
+   try{const d=JSON.parse(await f.text());if(d.format!=='Marquee backup'||d.version!==1)throw Error('Unsupported backup file.');
+    save('progress',{...progress(),...(d.progress||{})});
+    const merge=(a,b)=>[...(Array.isArray(a)?a:[]),...(Array.isArray(b)?b:[])].filter((x,i,z)=>z.findIndex(y=>y.id===x.id)===i);
+    save('saved',merge(load('saved'),d.saved));save('history',[...(d.history||[]),...load('history')].filter((x,i,a)=>a.indexOf(x)===i).slice(0,30));
+    const all=addonStore();for(const [k,v] of Object.entries(d.addonsByAccount||{}))all[k]=[...(all[k]||[]),...(v||[]).filter(x=>!(all[k]||[]).some(y=>y.base===x.base))];save('addonsByAccount',all);m.textContent='Backup imported. Local progress and saved titles restored.';
+   }catch(e){m.textContent='Import failed: '+e.message}
+  };
+  if(key()){now.onclick=run;out.onclick=()=>{['auth','library','continue'].forEach(k=>save(k,[]));migrateAddons();views.account()}}
   else f.onsubmit=async e=>{e.preventDefault();msg.textContent='Signing in…';
-   try{const r=await api('login',{type:'Login',email:em.value,password:pw.value});save('auth',[r.authKey]);views.account();await sync();document.getElementById('msg').textContent='Synced.'}
+   try{const r=await api('login',{type:'Login',email:em.value,password:pw.value});save('auth',[r.authKey]);migrateAddons();views.account();await sync();document.getElementById('msg').textContent='Synced.'}
    catch(err){document.getElementById('msg').textContent='Could not sign in or sync: '+err.message}};
  },
  addons(){
-  const a=load('addons');
+  const a=accountAddons();
   app.innerHTML=`<h1>Add-ons</h1><form id="f"><input id="u" placeholder="Paste a manifest.json link"><p><button>Add</button></p></form><p id="msg" class="mute"></p>`+
   a.map((x,i)=>`<div class="item"><b>${esc(x.name)}</b><p><button data-remove="${i}">Remove</button></p></div>`).join('');
   f.onsubmit=async e=>{e.preventDefault();const url=u.value.trim().replace(/^stremio:/,'https:');
-   try{if(!url.endsWith('/manifest.json'))throw 0;const m=await get(url);save('addons',[...load('addons'),{name:m.name,base:url.slice(0,-14)}]);views.addons()}
+   try{if(!url.endsWith('/manifest.json'))throw 0;const m=await get(url);setAccountAddons([...accountAddons(),{name:m.name,base:url.slice(0,-14)}]);views.addons()}
    catch{msg.textContent="Couldn't add it. Check that the link ends in /manifest.json."}};
  }
 };
@@ -322,7 +377,7 @@ const views={
 async function detail(id){
  const t=++turn,base=items[id];app.innerHTML='<p class="mute">Loading…</p>';scrollTo(0,0);
  let m;
- for(const b of [META,...load('addons').map(x=>x.base)]){try{m=(await get(`${b}/meta/${base.type}/${encodeURIComponent(id)}.json`)).meta}catch{}if(m)break}
+ for(const b of [META,...accountAddons().map(x=>x.base)]){try{m=(await get(`${b}/meta/${base.type}/${encodeURIComponent(id)}.json`)).meta}catch{}if(m)break}
  if(!m)throw Error('No details');
  if(t!==turn)return;
  const eps=(m.videos||[]).filter(v=>v.season>0).sort((a,b)=>a.season-b.season||a.episode-b.episode);
@@ -341,8 +396,8 @@ async function detail(id){
 
 const rank=x=>{const t=`${x.name} ${x.title} ${x.description}`;return /2160p|\b4k\b/i.test(t)?4:/1080p/i.test(t)?3:/720p/i.test(t)?2:1};
 async function streams(type,id){
- cur.vid=id;const t=turn,out=document.getElementById('s'),a=load('addons');
- out.innerHTML=`<h2>Sources</h2><p id="st" class="mute"></p><div id="v"></div><div id="ls"></div>${key()?'<p><button id="mark">Mark as watched</button></p><p id="note" class="mute"></p>':''}`;
+ cur.vid=id;const t=turn,out=document.getElementById('s'),a=accountAddons();
+ out.innerHTML=`<h2>Sources</h2><p id="st" class="mute"></p><div id="v"></div><div id="ls"></div><p><button id="mark">Mark as watched</button></p><p id="note" class="mute"></p>`;
  if(type==='series')out.scrollIntoView({block:'start',behavior:'smooth'});
  const st=out.querySelector('#st'),ls=out.querySelector('#ls'),b=out.querySelector('#mark'),found=new Map();
  if(b)b.onclick=async()=>{b.disabled=true;try{await finish({...cur});b.textContent='Marked'}catch{b.disabled=false;note("Couldn't update Stremio. Try again.")}};
@@ -368,15 +423,15 @@ document.addEventListener('click',e=>{
  else if(d.id)detail(d.id).catch(fail);
  else if(d.ep)streams('series',d.ep);
  else if(d.play)play(d.play);
- else if('vlc' in d){if(key()){const i=cur.eps.findIndex(x=>x.id===cur.vid),ep=cur.eps[i];
-  save('pending',[{meta:cur.meta,vid:cur.vid,mins:cur.mins,eps:i<0?[]:cur.eps.slice(i,i+2).map(x=>({id:x.id,season:x.season,episode:x.episode})),label:cur.meta.name+(ep?` S${ep.season} E${ep.episode}`:'')}])}}
+ else if('vlc' in d){const i=cur.eps.findIndex(x=>x.id===cur.vid),ep=cur.eps[i];
+  save('pending',[{meta:cur.meta,vid:cur.vid,mins:cur.mins,eps:i<0?[]:cur.eps.slice(i,i+2).map(x=>({id:x.id,season:x.season,episode:x.episode})),label:cur.meta.name+(ep?` S${ep.season} E${ep.episode}`:'')}])}
  else if(d.term){q.value=d.term;f.requestSubmit()}
  else if('clear' in d){save('history',[]);document.getElementById('h').innerHTML=''}
- else{const a=load('addons');a.splice(+d.remove,1);save('addons',a);views.addons()}
+ else{const a=accountAddons();a.splice(+d.remove,1);setAccountAddons(a);views.addons()}
 });
-const bf={type:'movie',sort:'popular',genre:'',year:'',rating:''};
+const bf={type:'movie',category:'popular',sort:'popularity.desc',genre:[],yearFrom:'',yearTo:'',rating:'',runtime:'',language:'',popularity:'',pageSize:'24'};
 const tmdb=async(path,params={})=>{const k=load('tmdb')[0],long=k.length>40,u=new URL('https://api.themoviedb.org/3/'+path);
- Object.entries(params).forEach(([a,b])=>b!==''&&u.searchParams.set(a,b));if(!long)u.searchParams.set('api_key',k);
+ Object.entries(params).forEach(([a,b])=>b!==''&&b!==null&&b!==undefined&&u.searchParams.set(a,b));if(!long)u.searchParams.set('api_key',k);
  const r=await fetch(u,long?{headers:{Authorization:'Bearer '+k}}:{});if(!r.ok)throw Error(r.status===401?'TMDB rejected the key.':'TMDB error '+r.status);return r.json()};
 views.browse=async t=>{
  const credit='<p class="mute">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>';
@@ -384,33 +439,57 @@ views.browse=async t=>{
   app.innerHTML='<h1>Browse</h1><p>Paste a free <a style="color:var(--hi)" target="_blank" rel="noopener" href="https://www.themoviedb.org/settings/api">TMDB API key</a> to turn on sorting and filters.</p><form id="kf"><p><input id="kv" autocomplete="off" placeholder="TMDB API key" required></p><button>Save key</button></form>'+credit;
   kf.onsubmit=e=>{e.preventDefault();save('tmdb',[kv.value.trim()]);go('browse')};return;
  }
- const tv=bf.type==='tv',opts=(a,v)=>a.map(([x,n])=>`<option value="${esc(x)}"${String(x)===v?' selected':''}>${esc(n)}</option>`).join('');
- app.innerHTML='<h1>Browse</h1><p class="mute">Loading…</p>';
- let genres;try{genres=(await tmdb(`genre/${bf.type}/list`)).genres}catch(e){if(t!==turn)return;app.innerHTML=`<h1>Browse</h1><p>${esc(e.message)}</p><button id="rk">Change key</button>`;rk.onclick=()=>{save('tmdb',[]);go('browse')};return}
- if(t!==turn)return;
- const now=new Date(),years=Array.from({length:60},(_,i)=>[now.getFullYear()-i,now.getFullYear()-i]);
- app.innerHTML=`<h1>Browse</h1><div class="filters">
- <select id="type" aria-label="Type">${opts([['movie','Movies'],['tv','Shows']],bf.type)}</select>
- <select id="sort" aria-label="Sort">${opts([['popular','Most popular'],['rated','Top rated'],['new','Newest']],bf.sort)}</select>
- <select id="genre" aria-label="Genre">${opts([['','All genres'],...genres.map(g=>[g.id,g.name])],bf.genre)}</select>
- <select id="year" aria-label="Year">${opts([['','Any year'],...years],bf.year)}</select>
- <select id="rating" aria-label="Rating">${opts([['','Any rating'],[6,'6+'],[7,'7+'],[8,'8+']],bf.rating)}</select></div>
- <div class="grid" id="bg"></div><p id="bm" class="mute"></p><button id="more">Load more</button>${credit}`;
- app.querySelectorAll('.filters select').forEach(x=>x.onchange=()=>{bf[x.id]=x.value;if(x.id==='type')bf.genre='';go('browse')});
- let page=0;const grid=document.getElementById('bg'),btn=document.getElementById('more'),msg=document.getElementById('bm'),seen=new Set();
- const next=async()=>{btn.disabled=true;msg.textContent='Loading…';
-  const date=tv?'first_air_date':'primary_release_date';
-  try{const r=await tmdb('discover/'+bf.type,{page:page+1,include_adult:false,with_genres:bf.genre,'vote_average.gte':bf.rating,
-    [tv?'first_air_date_year':'primary_release_year']:bf.year,
-    sort_by:bf.sort==='rated'?'vote_average.desc':bf.sort==='new'?date+'.desc':'popularity.desc',
-    'vote_count.gte':bf.sort==='rated'?300:bf.rating?50:'',[date+'.lte']:now.toISOString().slice(0,10)});
-   if(t!==turn)return;page++;
-   grid.insertAdjacentHTML('beforeend',r.results.filter(x=>!seen.has(x.id)&&seen.add(x.id)).map(x=>`<button class="p" data-tmdb="${+x.id}" data-kind="${bf.type}" aria-label="${esc(x.title||x.name)}">${x.poster_path?`<img loading="lazy" src="https://image.tmdb.org/t/p/w342${esc(x.poster_path)}" alt="">`:esc(x.title||x.name)}</button>`).join(''));
-   msg.textContent=seen.size?'':'Nothing matches. Loosen a filter.';btn.hidden=page>=Math.min(r.total_pages,500);
+ const tv=bf.type==='tv',kind=tv?'tv':'movie',dateField=tv?'first_air_date':'primary_release_date',opts=(a,v)=>a.map(([x,n])=>`<option value="${esc(x)}"${String(x)===String(v)?' selected':''}>${esc(n)}</option>`).join('');
+ app.innerHTML='<h1>Browse</h1><p class="mute">Choose a collection, then refine it. Genre selection supports multiple genres.</p><p id="quick" class="row"></p><div class="filters" id="filters"></div><div class="grid" id="bg"></div><p id="bm" class="mute"></p><button id="more">Load more</button>'+credit;
+ const genres=await tmdb(`genre/${kind}/list`).catch(()=>({genres:[]}));if(t!==turn)return;
+ const now=new Date(),year=now.getFullYear(),years=Array.from({length:80},(_,i)=>[year-i,String(year-i)]);
+ const categories=tv?[['popular','Popular shows'],['trending','Trending this week'],['airing_today','Airing today'],['on_the_air','On the air'],['top_rated','Top rated']]:
+ [['popular','Popular'],['trending','Trending this week'],['now_playing','Now playing'],['upcoming','Coming soon'],['top_rated','Top rated'],['classics','Classic movies'],['hidden','Hidden gems']];
+ const quick=document.getElementById('quick');
+ quick.innerHTML=categories.map(([v,n])=>`<button class="chip" data-category="${v}">${n}</button>`).join('');
+ const filters=document.getElementById('filters');
+ filters.innerHTML=`
+ <label><span class="mute">Type</span><select id="type">${opts([['movie','Movies'],['tv','TV shows']],bf.type)}</select></label>
+ <label><span class="mute">Collection</span><select id="category">${opts(categories,bf.category)}</select></label>
+ <label><span class="mute">Sort results</span><select id="sort">${opts([['popularity.desc','Most popular'],['vote_average.desc','Highest rated'],[tv?'first_air_date.desc':'primary_release_date.desc','Newest first'],[tv?'first_air_date.asc':'primary_release_date.asc','Oldest first'],['original_title.asc','Title A–Z']],bf.sort)}</select></label>
+ <label><span class="mute">Genres (multi-select)</span><select id="genre" multiple size="4">${genres.genres.map(g=>`<option value="${g.id}"${bf.genre.includes(String(g.id))?' selected':''}>${esc(g.name)}</option>`).join('')}</select></label>
+ <label><span class="mute">From year</span><select id="yearFrom">${opts([['','Any'],...years],bf.yearFrom)}</select></label>
+ <label><span class="mute">To year</span><select id="yearTo">${opts([['','Any'],...years],bf.yearTo)}</select></label>
+ <label><span class="mute">Minimum rating</span><select id="rating">${opts([['','Any'],['6','6+'],['7','7+'],['8','8+'],['9','9+']],bf.rating)}</select></label>
+ <label><span class="mute">Runtime</span><select id="runtime">${opts([['','Any length'],['short','Under 90 min'],['feature','90–120 min'],['long','120–150 min'],['epic','150+ min']],bf.runtime)}</select></label>
+ <label><span class="mute">Popularity</span><select id="popularity">${opts([['','Any'],['rising','Popular titles'],['hidden','Lesser-known'],['highly-rated','High quality / lower votes']],bf.popularity)}</select></label>
+ <label><span class="mute">Original language</span><select id="language">${opts([['','Any language'],['en','English'],['es','Spanish'],['fr','French'],['ja','Japanese'],['ko','Korean'],['hi','Hindi'],['it','Italian'],['de','German'],['zh','Chinese']],bf.language)}</select></label>`;
+ const grid=document.getElementById('bg'),btn=document.getElementById('more'),msg=document.getElementById('bm');
+ let page=0,seen=new Set();
+ const reset=()=>{page=0;seen.clear();grid.innerHTML='';next()};
+ filters.querySelectorAll('select').forEach(el=>el.onchange=()=>{if(el.id==='type'){bf.type=el.value;bf.category='popular';bf.genre=[];bf.sort='popularity.desc'}else if(el.id==='genre')bf.genre=[...el.selectedOptions].map(x=>x.value);else bf[el.id]=el.value;go('browse')});
+ quick.onclick=e=>{const b=e.target.closest('[data-category]');if(!b)return;bf.category=b.dataset.category;go('browse')};
+ const next=async()=>{
+  btn.disabled=true;msg.textContent='Loading titles…';
+  const p={page:page+1,include_adult:false,sort_by:bf.sort,'vote_average.gte':bf.rating,with_genres:bf.genre.join(','),with_original_language:bf.language};
+  if(bf.yearFrom||bf.yearTo){let y1=Number(bf.yearFrom||1900),y2=Number(bf.yearTo||year);if(y1>y2)[y1,y2]=[y2,y1];p[dateField+'.gte']=y1+'-01-01';p[dateField+'.lte']=y2+'-12-31'}
+  if(bf.runtime){const r={short:[0,89],feature:[90,120],long:[120,150],epic:[150,999]}[bf.runtime];p['with_runtime.gte']=r[0];p['with_runtime.lte']=r[1]}
+  if(bf.popularity==='rising')p['vote_count.gte']=500;
+  if(bf.popularity==='hidden'||bf.category==='hidden') {p['vote_count.gte']=30;p['vote_count.lte']=1500;p['vote_average.gte']=Math.max(7,Number(bf.rating)||0)}
+  if(bf.popularity==='highly-rated'){p['vote_count.gte']=100;p['vote_count.lte']=3000;p['vote_average.gte']=7}
+  let path='discover/'+kind;
+  if(bf.category==='trending')path=`trending/${kind}/week`;
+  else if(['airing_today','on_the_air','now_playing','upcoming','top_rated'].includes(bf.category))path=`${kind}/${bf.category}`;
+  else if(bf.category==='classics'){p[dateField+'.lte']='1999-12-31';p.sort_by='vote_average.desc';p['vote_count.gte']=250}
+  if(['now_playing','airing_today'].includes(bf.category))p[dateField+'.lte']=now.toISOString().slice(0,10);
+  if(bf.category==='upcoming')p[dateField+'.gte']=now.toISOString().slice(0,10);
+  try{
+   const r=await tmdb(path,p);if(t!==turn)return;page++;
+   const rows=r.results||[];
+   grid.insertAdjacentHTML('beforeend',rows.filter(x=>!seen.has(x.id)&&seen.add(x.id)).map(x=>`<button class="p" data-tmdb="${+x.id}" data-kind="${kind}" aria-label="${esc(x.title||x.name)}">${x.poster_path?`<img loading="lazy" src="https://image.tmdb.org/t/p/w342${esc(x.poster_path)}" alt="">`:esc(x.title||x.name)}</button>`).join(''));
+   msg.textContent=seen.size?'': 'Nothing matches. Loosen a filter or choose another collection.';
+   btn.hidden=page>=Math.min(r.total_pages||1,500);
   }catch(e){msg.textContent=e.message}
-  btn.disabled=false};
+  btn.disabled=false;
+ };
  btn.onclick=next;await next();
 };
+
 // TMDB ids are converted to IMDb ids, which Stremio add-ons understand.
 document.addEventListener('click',async e=>{const el=e.target.closest('[data-tmdb]');if(!el)return;
  const kind=el.dataset.kind,type=kind==='tv'?'series':'movie',at=turn;
@@ -420,6 +499,22 @@ document.addEventListener('click',async e=>{const el=e.target.closest('[data-tmd
  }catch{fail()}
 });
 const account=views.account;views.account=()=>{account();traktUI()};
+
+// Keyboard and TV-remote navigation: arrows move focus, Enter selects, Escape/Backspace returns.
+document.addEventListener('keydown',e=>{
+ if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;
+ const keys=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'];
+ if(keys.includes(e.key)){
+  const nodes=[...document.querySelectorAll('button:not(:disabled),a[href],[tabindex="0"]')].filter(x=>x.getClientRects().length);
+  if(!nodes.length)return;
+  const cur=document.activeElement,idx=nodes.indexOf(cur);let next;
+  if(idx<0)next=nodes[0];else{
+   const r=cur.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;
+   const candidates=nodes.filter((x,i)=>i!==idx).map(x=>{const q=x.getBoundingClientRect(),dx=q.left+q.width/2-cx,dy=q.top+q.height/2-cy;const forward=e.key==='ArrowRight'?dx>0:e.key==='ArrowLeft'?dx<0:e.key==='ArrowDown'?dy>0:dy<0;return {x,score:forward?Math.hypot(dx,dy)+Math.abs(e.key.startsWith('Arrow')&&e.key.endsWith('Left')||e.key.endsWith('Right')?dy:dx)*1.8:Infinity}}).sort((a,b)=>a.score-b.score);next=candidates[0]?.x||nodes[(idx+1)%nodes.length];
+  }e.preventDefault();next.focus();next.scrollIntoView({block:'nearest',inline:'nearest'});
+ }else if(e.key==='Escape'||e.key==='Backspace'){if(cur?.closest('#ask'))return;e.preventDefault();go('home').catch(fail)}
+});
+
 go('home').catch(fail);
 ask();poll();flush();
 sync().catch(()=>{});
