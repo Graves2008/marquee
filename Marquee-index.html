@@ -29,12 +29,13 @@ nav button{flex:1;background:none;color:var(--mute);font-size:12px;padding:8px 0
 .mute{color:var(--mute)}
 #v{position:sticky;top:env(safe-area-inset-top);z-index:2;background:var(--bg)}video{width:100%;aspect-ratio:16/9;background:#000;display:block}
 #ask{position:fixed;left:8px;right:8px;bottom:calc(72px + env(safe-area-inset-bottom));z-index:9;background:var(--card);border-radius:16px;padding:16px;box-shadow:0 8px 40px #000}#ask input{background:var(--bg)}.chip{margin:0 6px 8px 0;background:var(--card);color:var(--ink)}
+.filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
 <body>
 <main id="app"></main>
-<nav><button data-v="home">Home</button><button data-v="search">Search</button><button data-v="saved">Saved</button><button data-v="addons">Add-ons</button><button data-v="account">Account</button></nav>
+<nav><button data-v="home">Home</button><button data-v="search">Search</button><button data-v="browse">Browse</button><button data-v="saved">Saved</button><button data-v="addons">Add-ons</button><button data-v="account">Account</button></nav>
 <script>
 const META='https://v3-cinemeta.strem.io';
 const app=document.getElementById('app');
@@ -192,7 +193,7 @@ const views={
   if(t!==turn)return;
   const h=m.metas[0];items[h.id]=h;
   const connected=!!load('trakt')[0];
-  app.innerHTML=`<div class="hero" style="--art:url('${encodeURI(h.background||'https://images.metahub.space/background/medium/'+h.id+'/img').replace(/'/g,'%27')}')"><h1>${esc(h.name)}</h1><button data-id="${esc(h.id)}">Watch</button><button data-v="account" class="chip">${connected?'Manage Trakt connection':'Connect Trakt'}</button></div>${load('continue').length?`<h2>Continue watching</h2><div class="row">${list(load('continue'))}</div>`:''}<section id="discover"><h2>${connected?'Trending movies':'Popular movies'}</h2><div class="row">${list(m.metas.slice(0,12))}</div><h2>${connected?'Trending shows':'Popular shows'}</h2><div class="row">${list(s.metas.slice(0,12))}</div><h2>More movies</h2><div class="row">${list(m.metas.slice(12,24))}</div><h2>More shows</h2><div class="row">${list(s.metas.slice(12,24))}</div></section>`;
+  app.innerHTML=`<div class="hero" style="--art:url('${encodeURI(h.background||'https://images.metahub.space/background/medium/'+h.id+'/img').replace(/'/g,'%27')}')"><h1>${esc(h.name)}</h1><button data-id="${esc(h.id)}">Watch</button><button data-v="account" class="chip">${connected?'Manage Trakt connection':'Connect Trakt'}</button></div>${load('continue').length?`<h2>Continue watching</h2><div class="row">${list(load('continue'))}</div>`:''}<p><button data-v="browse">Browse, sort and filter</button></p><section id="discover"><h2>${connected?'Trending movies':'Popular movies'}</h2><div class="row">${list(m.metas.slice(0,12))}</div><h2>${connected?'Trending shows':'Popular shows'}</h2><div class="row">${list(s.metas.slice(0,12))}</div><h2>More movies</h2><div class="row">${list(m.metas.slice(12,24))}</div><h2>More shows</h2><div class="row">${list(s.metas.slice(12,24))}</div></section>`;
   const seasonal=document.createElement('section');seasonal.id='holiday';seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><p class="mute">Finding seasonal favorites…</p>';document.getElementById('discover').after(seasonal);
   get(`${META}/catalog/movie/top/search=christmas.json`).then(r=>{if(t!==turn||!document.getElementById('holiday'))return;const seen=new Set();const picks=(r.metas||[]).filter(x=>{const genres=(x.genre||[]).map(g=>String(g).toLowerCase());const name=String(x.name||'').toLowerCase();const seasonal=/christmas|holiday|santa|winter|noel|nutcracker/.test(name);const family=genres.some(g=>['family','animation','kids'].includes(g));if(!seasonal||(!family&&!genres.includes('adventure')))return false;if(seen.has(x.id))return false;seen.add(x.id);return true}).slice(0,12);seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><div class="row">'+(picks.length?list(picks):'<p class="mute">Seasonal picks will appear here when available.</p>')+'</div>'}).catch(()=>{if(t===turn&&document.getElementById('holiday'))seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><p class="mute">Seasonal picks are temporarily unavailable.</p>'});
   // Trakt discovery is an enhancement; the Cinemeta rows remain available if Trakt is not connected or unavailable.
@@ -293,6 +294,51 @@ document.addEventListener('click',e=>{
  else if(d.term){q.value=d.term;f.requestSubmit()}
  else if('clear' in d){save('history',[]);document.getElementById('h').innerHTML=''}
  else{const a=load('addons');a.splice(+d.remove,1);save('addons',a);views.addons()}
+});
+const bf={type:'movie',sort:'popular',genre:'',year:'',rating:''};
+const tmdb=async(path,params={})=>{const k=load('tmdb')[0],long=k.length>40,u=new URL('https://api.themoviedb.org/3/'+path);
+ Object.entries(params).forEach(([a,b])=>b!==''&&u.searchParams.set(a,b));if(!long)u.searchParams.set('api_key',k);
+ const r=await fetch(u,long?{headers:{Authorization:'Bearer '+k}}:{});if(!r.ok)throw Error(r.status===401?'TMDB rejected the key.':'TMDB error '+r.status);return r.json()};
+views.browse=async t=>{
+ const credit='<p class="mute">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>';
+ if(!load('tmdb')[0]){
+  app.innerHTML='<h1>Browse</h1><p>Paste a free <a style="color:var(--hi)" target="_blank" rel="noopener" href="https://www.themoviedb.org/settings/api">TMDB API key</a> to turn on sorting and filters.</p><form id="kf"><p><input id="kv" autocomplete="off" placeholder="TMDB API key" required></p><button>Save key</button></form>'+credit;
+  kf.onsubmit=e=>{e.preventDefault();save('tmdb',[kv.value.trim()]);go('browse')};return;
+ }
+ const tv=bf.type==='tv',opts=(a,v)=>a.map(([x,n])=>`<option value="${esc(x)}"${String(x)===v?' selected':''}>${esc(n)}</option>`).join('');
+ app.innerHTML='<h1>Browse</h1><p class="mute">Loading…</p>';
+ let genres;try{genres=(await tmdb(`genre/${bf.type}/list`)).genres}catch(e){if(t!==turn)return;app.innerHTML=`<h1>Browse</h1><p>${esc(e.message)}</p><button id="rk">Change key</button>`;rk.onclick=()=>{save('tmdb',[]);go('browse')};return}
+ if(t!==turn)return;
+ const now=new Date(),years=Array.from({length:60},(_,i)=>[now.getFullYear()-i,now.getFullYear()-i]);
+ app.innerHTML=`<h1>Browse</h1><div class="filters">
+ <select id="type" aria-label="Type">${opts([['movie','Movies'],['tv','Shows']],bf.type)}</select>
+ <select id="sort" aria-label="Sort">${opts([['popular','Most popular'],['rated','Top rated'],['new','Newest']],bf.sort)}</select>
+ <select id="genre" aria-label="Genre">${opts([['','All genres'],...genres.map(g=>[g.id,g.name])],bf.genre)}</select>
+ <select id="year" aria-label="Year">${opts([['','Any year'],...years],bf.year)}</select>
+ <select id="rating" aria-label="Rating">${opts([['','Any rating'],[6,'6+'],[7,'7+'],[8,'8+']],bf.rating)}</select></div>
+ <div class="grid" id="bg"></div><p id="bm" class="mute"></p><button id="more">Load more</button>${credit}`;
+ app.querySelectorAll('.filters select').forEach(x=>x.onchange=()=>{bf[x.id]=x.value;if(x.id==='type')bf.genre='';go('browse')});
+ let page=0;const grid=document.getElementById('bg'),btn=document.getElementById('more'),msg=document.getElementById('bm'),seen=new Set();
+ const next=async()=>{btn.disabled=true;msg.textContent='Loading…';
+  const date=tv?'first_air_date':'primary_release_date';
+  try{const r=await tmdb('discover/'+bf.type,{page:page+1,include_adult:false,with_genres:bf.genre,'vote_average.gte':bf.rating,
+    [tv?'first_air_date_year':'primary_release_year']:bf.year,
+    sort_by:bf.sort==='rated'?'vote_average.desc':bf.sort==='new'?date+'.desc':'popularity.desc',
+    'vote_count.gte':bf.sort==='rated'?300:bf.rating?50:'',[date+'.lte']:now.toISOString().slice(0,10)});
+   if(t!==turn)return;page++;
+   grid.insertAdjacentHTML('beforeend',r.results.filter(x=>!seen.has(x.id)&&seen.add(x.id)).map(x=>`<button class="p" data-tmdb="${+x.id}" data-kind="${bf.type}" aria-label="${esc(x.title||x.name)}">${x.poster_path?`<img loading="lazy" src="https://image.tmdb.org/t/p/w342${esc(x.poster_path)}" alt="">`:esc(x.title||x.name)}</button>`).join(''));
+   msg.textContent=seen.size?'':'Nothing matches. Loosen a filter.';btn.hidden=page>=Math.min(r.total_pages,500);
+  }catch(e){msg.textContent=e.message}
+  btn.disabled=false};
+ btn.onclick=next;await next();
+};
+// TMDB ids are converted to IMDb ids, which Stremio add-ons understand.
+document.addEventListener('click',async e=>{const el=e.target.closest('[data-tmdb]');if(!el)return;
+ const kind=el.dataset.kind,type=kind==='tv'?'series':'movie',at=turn;
+ try{const id=(await tmdb(`${kind}/${el.dataset.tmdb}/external_ids`)).imdb_id;if(at!==turn)return;
+  if(!id){document.getElementById('bm').textContent='No IMDb ID for that title, so it cannot be opened.';return}
+  items[id]={id,type,name:el.getAttribute('aria-label'),poster:el.querySelector('img')?.src||''};await detail(id);
+ }catch{fail()}
 });
 const account=views.account;views.account=()=>{account();traktUI()};
 go('home').catch(fail);
