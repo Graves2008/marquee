@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Marquee">
+<title>Marquee</title>
+<style>
+:root{--bg:#0f0f12;--card:#212127;--ink:#f5f5f7;--mute:#a5a5b0;--hi:#ff3d55;--on:#fff;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,sans-serif;padding:env(safe-area-inset-top) 16px calc(90px + env(safe-area-inset-bottom))}
+h1{font-size:28px;margin:16px 0 8px}h2{font-size:18px;margin:22px 0 8px}
+input,select{width:100%;font:inherit;font-size:16px;padding:12px 14px;border:0;border-radius:24px;background:var(--card);color:var(--ink)}
+button,a.btn{font:inherit;font-weight:600;border:0;border-radius:24px;padding:10px 18px;background:var(--ink);color:var(--bg);text-decoration:none;display:inline-block;transition:transform .12s}
+button:active,.btn:active{transform:scale(.96)}
+.row{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x proximity;margin:0 -16px;padding:0 16px;scroll-padding:0 16px;scrollbar-width:none}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.p{padding:0;border-radius:6px;background:var(--card);aspect-ratio:2/3;overflow:hidden;scroll-snap-align:start;color:var(--ink)}
+.row .p{flex:0 0 31%}.p img{width:100%;height:100%;object-fit:cover;display:block}
+.hero{margin:0 -16px;min-height:62vh;display:flex;flex-direction:column;justify-content:flex-end;padding:16px;background:linear-gradient(transparent 40%,var(--bg)),var(--art) center/cover var(--card)}
+.hero h1{font-size:36px;line-height:1.1;text-shadow:0 2px 12px #000}.hero button{align-self:flex-start}
+.back{display:block;width:calc(100% + 32px);margin:0 -16px;aspect-ratio:16/9;object-fit:cover}
+nav{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;background:var(--bg);border-top:1px solid var(--card);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+nav button{flex:1;background:none;color:var(--mute);font-size:12px;padding:8px 0}nav button.on{color:var(--ink);box-shadow:inset 0 3px var(--hi)}
+.item{background:var(--card);border-radius:12px;padding:12px;margin:8px 0;overflow-wrap:anywhere;white-space:pre-line}
+.ep{display:flex;gap:12px;align-items:center;width:100%;text-align:left;color:var(--ink);background:none;padding:0;border-radius:8px}
+.ep img{width:40%;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:var(--card)}
+.mute{color:var(--mute)}
+#v{position:sticky;top:env(safe-area-inset-top);z-index:2;background:var(--bg)}video{width:100%;aspect-ratio:16/9;background:#000;display:block}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav><button data-v="home">Home</button><button data-v="search">Search</button><button data-v="saved">Saved</button><button data-v="addons">Add-ons</button><button data-v="account">Account</button></nav>
+<script>
+const META='https://v3-cinemeta.strem.io';
+const app=document.getElementById('app');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const load=k=>{try{return JSON.parse(localStorage.getItem(k))||[]}catch{return[]}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const get=async u=>{const r=await fetch(u,{signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error(r.status);return r.json()};
+let items={},turn=0,cur=null,queue=Promise.resolve();
+
+const api=async(path,body)=>{const r=await fetch('https://api.strem.io/api/'+path,{method:'POST',body:JSON.stringify(body)});const j=await r.json();if(j.error)throw Error(j.error.message);return j.result};
+const key=()=>load('auth')[0];
+async function pull(id){
+ const r=await api('datastoreGet',{authKey:key(),collection:'libraryItem',ids:[id],all:false});return r[0];
+}
+// Reads the latest item first and changes only progress fields; a failed read means no write.
+function write(c,change){
+ if(!key())return Promise.resolve();
+ const job=queue.then(async()=>{
+  const now=new Date().toISOString(),m=c.meta;
+  const item=await pull(m.id)||{_id:m.id,name:m.name,type:m.type,poster:m.poster||null,posterShape:'poster',removed:true,temp:true,_ctime:now,behaviorHints:{},
+   state:{lastWatched:now,timeWatched:0,timeOffset:0,overallTimeWatched:0,timesWatched:0,flaggedWatched:0,duration:0,video_id:null,watched:null,noNotif:false}};
+  change(item.state);item.state.lastWatched=now;item._mtime=now;
+  await api('datastorePut',{authKey:key(),collection:'libraryItem',changes:[item]});
+ });
+ queue=job.catch(()=>{});return job;
+}
+function finish(c){
+ return write(c,st=>{
+  const next=c.eps[c.eps.findIndex(e=>e.id===c.vid)+1];
+  if(c.meta.type==='movie'){st.timesWatched=(st.timesWatched||0)+1;st.flaggedWatched=1;st.timeOffset=0;st.video_id=c.vid}
+  else{st.video_id=next?next.id:c.vid;st.timeOffset=next?1:0;st.duration=0}
+ });
+}
+const note=t=>{const n=document.getElementById('note');if(n)n.textContent=t};
+async function play(url){
+ const c={...cur},box=document.getElementById('v');let start=0,last=0,done=false,ready=false;
+ try{if(key()){const st=(await pull(c.meta.id))?.state;if(st?.video_id===c.vid)start=st.timeOffset/1000}}catch{note("Couldn't read your position. Starting from the beginning.")}
+ box.innerHTML=`<video controls autoplay playsinline src="${esc(url)}"></video>`;box.scrollIntoView();
+ const v=box.firstChild;
+ v.onloadedmetadata=()=>{if(start>1&&start<v.duration*.95)v.currentTime=start;ready=true};
+ const keep=()=>{
+  if(!ready||done||!isFinite(v.duration)||v.currentTime<10)return;
+  last=Date.now();const t=v.currentTime,d=v.duration;let job;
+  if(t>d*.95){done=true;job=finish(c)}
+  else job=write(c,st=>{st.timeOffset=Math.round(t*1000);st.duration=Math.round(d*1000);st.video_id=c.vid});
+  job.catch(()=>note("Couldn't save your position to Stremio."));
+ };
+ v.ontimeupdate=()=>{if(Date.now()-last>30000)keep()};
+ v.onpause=keep;v.onended=keep;
+}
+
+async function sync(){
+ const authKey=key();if(!authKey)return;
+ const [c,lib]=await Promise.all([
+  api('addonCollectionGet',{type:'AddonCollectionGet',authKey,update:true}),
+  api('datastoreGet',{authKey,collection:'libraryItem',ids:[],all:true})]);
+ const remote=c.addons.filter(a=>/^https:.*\/manifest\.json$/.test(a.transportUrl)).map(a=>({name:a.manifest.name,base:a.transportUrl.slice(0,-14),synced:true}));
+ save('addons',[...remote,...load('addons').filter(a=>!a.synced&&!remote.some(r=>r.base===a.base))]);
+ const conv=x=>({id:x._id,name:x.name,type:x.type,poster:x.poster,at:x.state?.timeOffset||0,vid:x.state?.video_id,when:x.state?.lastWatched||''});
+ save('library',lib.filter(x=>!x.removed).map(conv));
+ save('continue',lib.filter(x=>x.state?.timeOffset>0).map(conv).sort((a,b)=>b.when.localeCompare(a.when)).slice(0,20));
+}
+
+const poster=m=>{items[m.id]=m;return `<button class="p" data-id="${esc(m.id)}" aria-label="${esc(m.name)}">${m.poster?`<img loading="lazy" src="${esc(m.poster)}" alt="">`:esc(m.name)}</button>`};
+const list=a=>a.map(poster).join('');
+
+const views={
+ async home(t){
+  app.innerHTML='<h1>Marquee</h1><p class="mute">Loading titles…</p>';
+  const [m,s]=await Promise.all(['movie','series'].map(x=>get(`${META}/catalog/${x}/top.json`)));
+  if(t!==turn)return;
+  const h=m.metas[0];items[h.id]=h;
+  app.innerHTML=`<div class="hero" style="--art:url('${encodeURI(h.background||'https://images.metahub.space/background/medium/'+h.id+'/img').replace(/'/g,'%27')}')"><h1>${esc(h.name)}</h1><button data-id="${esc(h.id)}">Watch</button></div>${load('continue').length?`<h2>Continue watching</h2><div class="row">${list(load('continue'))}</div>`:''}<h2>Popular series</h2><div class="row">${list(s.metas.slice(0,20))}</div>
+  <h2>More movies</h2><div class="row">${list(m.metas.slice(8,28))}</div>`;
+ },
+ search(){
+  app.innerHTML='<h1>Search</h1><form id="f"><input id="q" type="search" placeholder="Movie or series"></form><div id="r"></div>';
+  f.onsubmit=async e=>{e.preventDefault();q.blur();const out=document.getElementById('r'),term=encodeURIComponent(q.value.trim());if(!term)return;
+   out.textContent='Searching…';
+   try{const res=await Promise.all(['movie','series'].map(x=>get(`${META}/catalog/${x}/top/search=${term}.json`)));
+    const all=res.flatMap(x=>x.metas||[]);out.innerHTML=all.length?`<h2>Results</h2><div class="grid">${list(all)}</div>`:'No matches. Try another title.';
+   }catch{out.textContent='Search failed. Check your connection and try again.'}};
+ },
+ saved(){const own=load('saved'),a=[...own,...load('library').filter(x=>!own.some(o=>o.id===x.id))];app.innerHTML='<h1>Saved</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Open a title and tap Save to keep it here.</p>')},
+ account(){
+  app.innerHTML='<h1>Account</h1>'+(key()?'<p><button id="now">Sync now</button> <button id="out">Sign out</button></p>':'<form id="f"><p><input id="em" type="email" placeholder="Stremio email" required></p><p><input id="pw" type="password" placeholder="Password" required></p><button>Sign in and sync</button></form>')+'<p id="msg" class="mute"></p>';
+  const run=async()=>{msg.textContent='Syncing…';try{await sync();msg.textContent='Synced.'}catch(e){msg.textContent='Sync failed: '+e.message}};
+  if(key()){now.onclick=run;out.onclick=()=>{['auth','library','continue'].forEach(k=>save(k,[]));save('addons',load('addons').filter(a=>!a.synced));views.account()}}
+  else f.onsubmit=async e=>{e.preventDefault();msg.textContent='Signing in…';
+   try{const r=await api('login',{type:'Login',email:em.value,password:pw.value});save('auth',[r.authKey]);views.account();await sync();document.getElementById('msg').textContent='Synced.'}
+   catch(err){document.getElementById('msg').textContent='Could not sign in or sync: '+err.message}};
+ },
+ addons(){
+  const a=load('addons');
+  app.innerHTML=`<h1>Add-ons</h1><form id="f"><input id="u" placeholder="Paste a manifest.json link"><p><button>Add</button></p></form><p id="msg" class="mute"></p>`+
+  a.map((x,i)=>`<div class="item"><b>${esc(x.name)}</b><p><button data-remove="${i}">Remove</button></p></div>`).join('');
+  f.onsubmit=async e=>{e.preventDefault();const url=u.value.trim().replace(/^stremio:/,'https:');
+   try{if(!url.endsWith('/manifest.json'))throw 0;const m=await get(url);save('addons',[...load('addons'),{name:m.name,base:url.slice(0,-14)}]);views.addons()}
+   catch{msg.textContent="Couldn't add it. Check that the link ends in /manifest.json."}};
+ }
+};
+
+async function detail(id){
+ const t=++turn,base=items[id];app.innerHTML='<p class="mute">Loading…</p>';scrollTo(0,0);
+ let m;
+ for(const b of [META,...load('addons').map(x=>x.base)]){try{m=(await get(`${b}/meta/${base.type}/${encodeURIComponent(id)}.json`)).meta}catch{}if(m)break}
+ if(!m)throw Error('No details');
+ if(t!==turn)return;
+ const eps=(m.videos||[]).filter(v=>v.season>0).sort((a,b)=>a.season-b.season||a.episode-b.episode);
+ cur={meta:base,eps,vid:id};
+ app.innerHTML=`${m.background?`<img class="back" src="${esc(m.background)}" alt="">`:''}<h1>${esc(m.name)}</h1><p class="mute">${esc(m.releaseInfo)} ${esc(m.runtime)}</p><p>${esc(m.description)}</p><button id="keep">Save</button>
+ ${m.type==='series'?'<h2>Episodes</h2><select id="sn" aria-label="Season"></select><div id="el"></div>':''}<div id="s"></div>`;
+ if(m.type==='series'&&eps.length){
+  sn.innerHTML=[...new Set(eps.map(v=>v.season))].map(n=>`<option value="${+n}">Season ${+n}</option>`).join('');
+  const show=()=>el.innerHTML=eps.filter(v=>v.season==sn.value).map(v=>`<button class="item ep" data-ep="${esc(v.id)}">${v.thumbnail?`<img loading="lazy" src="${esc(v.thumbnail)}" alt="">`:''}<span>${+v.episode}. ${esc(v.name||v.title)}</span></button>`).join('');
+  const last=[...load('continue'),...load('library')].find(x=>x.id===id)?.vid;
+  sn.value=(eps.find(v=>v.id===last)||eps[0]).season;sn.onchange=show;show();
+ }
+ keep.onclick=()=>{save('saved',[base,...load('saved').filter(x=>x.id!==id)]);keep.textContent='Saved'};
+ if(m.type!=='series')streams('movie',id);
+}
+
+const rank=x=>{const t=`${x.name} ${x.title} ${x.description}`;return /2160p|\b4k\b/i.test(t)?4:/1080p/i.test(t)?3:/720p/i.test(t)?2:1};
+async function streams(type,id){
+ cur.vid=id;const t=turn,out=document.getElementById('s'),a=load('addons');
+ out.innerHTML=`<h2>Sources</h2><p id="st" class="mute"></p><div id="v"></div><div id="ls"></div>${key()?'<p><button id="mark">Mark as watched</button></p><p id="note" class="mute"></p>':''}`;
+ if(type==='series')out.scrollIntoView({block:'start',behavior:'smooth'});
+ const st=out.querySelector('#st'),ls=out.querySelector('#ls'),b=out.querySelector('#mark'),found=new Map();
+ if(b)b.onclick=async()=>{b.disabled=true;try{await finish({...cur});b.textContent='Marked'}catch{b.disabled=false;note("Couldn't update Stremio. Try again.")}};
+ let left=a.length,failed=0;
+ const draw=()=>{
+  st.textContent=`${found.size} sources${left?`, still checking ${left} add-ons`:''}${failed?`. ${failed} add-ons didn't answer`:''}`;
+  ls.innerHTML=[...found.values()].sort((x,y)=>rank(y)-rank(x)).map(x=>`<div class="item"><b>${esc(x.name)}</b><br>${esc(x.title||x.description)}<p>${x.url?`<a class="btn" href="vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(x.url)}">Open in VLC</a> <button data-play="${esc(x.url)}">Play here</button>`:`<a class="btn" target="_blank" rel="noopener" href="${esc(x.externalUrl)}">Open</a>`}</p></div>`).join('');
+ };
+ draw();
+ await Promise.all(a.map(async x=>{
+  try{const r=await get(`${x.base}/stream/${type}/${encodeURIComponent(id)}.json`);
+   for(const q of r.streams||[]){const u=q.url||q.externalUrl;if(/^https?:/.test(u||''))found.set(u,q)}
+  }catch(e){if(e.message!=='404')failed++}
+  left--;if(t===turn&&ls.isConnected&&cur.vid===id)draw();
+ }));
+}
+
+async function go(v){const t=++turn;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));scrollTo(0,0);await views[v](t)}
+const fail=()=>app.innerHTML='<p>Couldn\'t load this. Check your connection, then tap Home.</p>';
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-v],[data-id],[data-ep],[data-play],[data-remove]');if(!el)return;const d=el.dataset;
+ if(d.v)go(d.v).catch(fail);
+ else if(d.id)detail(d.id).catch(fail);
+ else if(d.ep)streams('series',d.ep);
+ else if(d.play)play(d.play);
+ else{const a=load('addons');a.splice(+d.remove,1);save('addons',a);views.addons()}
+});
+go('home').catch(fail);
+sync().catch(()=>{});
+</script>
+</body>
+</html>
