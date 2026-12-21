@@ -156,17 +156,96 @@ async function play(url){
 function ask(){
  const c=load('pending')[0];
  if(!c||!key()||document.getElementById('ask'))return;
- const d=document.createElement('div');d.id='ask';
- d.innerHTML=`<b>How far did you get in ${esc(c.label)}?</b><p><button id="af">Finished</button></p><p><input id="am" type="number" inputmode="numeric" min="1" placeholder="Stopped at minute"></p><p><button id="as">Save spot</button> <button id="ai">Ignore</button></p><p id="ae" class="mute"></p>`;
+
+ const d=document.createElement('div');
+ d.id='ask';
+
+ d.innerHTML=`
+  <b>How far did you get in ${esc(c.label)}?</b>
+  <p><button id="af">Finished</button></p>
+
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+   <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mute)">
+    Hours
+    <input id="ah" type="number" inputmode="numeric" min="0" max="999" step="1" placeholder="0" style="width:76px">
+   </label>
+
+   <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mute)">
+    Minutes
+    <input id="am" type="number" inputmode="numeric" min="0" max="59" step="1" placeholder="0" style="width:76px">
+   </label>
+
+   <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mute)">
+    Seconds
+    <input id="asec" type="number" inputmode="numeric" min="0" max="59" step="1" placeholder="0" style="width:76px">
+   </label>
+  </div>
+
+  <p>
+   <button id="as">Save spot</button>
+   <button id="ai">Ignore</button>
+  </p>
+  <p id="ae" class="mute"></p>
+ `;
+
  document.body.append(d);
- const q=x=>d.querySelector(x),close=()=>{save('pending',[]);d.remove()};
- const send=async job=>{q('#ae').textContent='Saving…';try{await job();close();sync().catch(()=>{})}catch{q('#ae').textContent="Couldn't save to Stremio. Try again."}};
+
+ const q=x=>d.querySelector(x);
+ const close=()=>{
+  save('pending',[]);
+  d.remove();
+ };
+
+ const send=async job=>{
+  q('#ae').textContent='Saving…';
+  try{
+   await job();
+   close();
+   sync().catch(()=>{});
+  }catch{
+   q('#ae').textContent="Couldn't save to Stremio. Try again.";
+  }
+ };
+
  q('#ai').onclick=close;
  q('#af').onclick=()=>send(()=>finish(c));
+
  q('#as').onclick=()=>{
-  const min=Number(q('#am').value);if(!(min>0)){q('#ae').textContent='Enter the minute you stopped at.';return}
-  if(c.mins&&min>c.mins*.95)return send(()=>finish(c));
-  send(()=>write(c,st=>{st.timeOffset=Math.round(min*60000);if(st.video_id!==c.vid||!st.duration)st.duration=(c.mins||0)*60000;st.video_id=c.vid}));
+  const h=Number(q('#ah').value)||0;
+  const min=Number(q('#am').value)||0;
+  const sec=Number(q('#asec').value)||0;
+
+  const valid=[
+   q('#ah').value,
+   q('#am').value,
+   q('#asec').value
+  ].some(v=>v.trim()!=='');
+
+  if(!valid||
+     ![h,min,sec].every(Number.isInteger)||
+     h<0||min<0||min>59||sec<0||sec>59){
+   q('#ae').textContent='Enter a valid time: hours, minutes (0–59), and seconds (0–59).';
+   return;
+  }
+
+  const totalSeconds=h*3600+min*60+sec;
+
+  if(totalSeconds<=0){
+   q('#ae').textContent='Enter a time greater than zero.';
+   return;
+  }
+
+  if(c.mins&&totalSeconds>c.mins*60*.95)
+   return send(()=>finish(c));
+
+  send(()=>write(c,st=>{
+   st.timeOffset=totalSeconds*1000;
+
+   if(st.video_id!==c.vid||!st.duration)
+    st.duration=(c.mins||0)*60000;
+
+   st.video_id=c.vid;
+  }));
  };
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)ask()});
