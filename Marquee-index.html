@@ -107,7 +107,7 @@ async function poll(){
  let d;
  while((d=load('tdev')[0])&&Date.now()<d.until){
   await new Promise(r=>setTimeout(r,d.wait));
-  try{const r=await tauth('device/token',{client_id:d.id,code:d.code});
+  try{const r=await tauth('device/token',{client_id:d.id,code:d.code,code_verifier:d.verifier});
    if(r.ok){keepToken(await r.json(),d.id);save('tdev',[]);if(document.getElementById('tk'))views.account();break}
    if([404,409,410,418].includes(r.status)){save('tdev',[]);break}
   }catch{}
@@ -118,15 +118,17 @@ async function poll(){
 function traktUI(){
  const t=load('trakt')[0],d=load('tdev')[0],n=load('tq').length;
  app.insertAdjacentHTML('beforeend','<div id="tk"><h2>Trakt</h2>'+(t?`<p>Connected. ${n?n+' waiting to send. '+esc(load('terr')[0]):''}</p><button id="toff">Disconnect Trakt</button>`:
-  d?`<p>Enter <b>${esc(d.user)}</b> at <a style="color:var(--hi)" target="_blank" rel="noopener" href="${esc(d.url)}">${esc(d.url)}</a>, then come back here.</p><button id="toff">Cancel</button>`:
+  d?`<p>Open <a style="color:var(--hi)" target="_blank" rel="noopener" href="${esc(d.url)}">${esc(d.url)}</a> and enter this code:</p><p style="font-size:30px;font-weight:800;letter-spacing:4px">${esc(d.user)}</p><p class="mute">Leave Marquee open while Trakt authorization completes.</p><button id="toff">Cancel</button>`:
   `<p class="mute">Create a Trakt API app, add this site's exact origin to its JavaScript (CORS) origins, then paste its Client ID below. Do not enter a Client Secret.</p><p class="mute">CORS origin: <b>${esc(location.origin)}</b></p><p><input id="tid" autocomplete="off" placeholder="Trakt Client ID"></p><button id="ton">Connect Trakt</button>`)+'<p id="tm" class="mute"></p></div>');
  const q=x=>app.querySelector(x);
  if(q('#toff'))q('#toff').onclick=()=>{['trakt','tdev','tq','terr'].forEach(k=>save(k,[]));views.account()};
  if(q('#ton'))q('#ton').onclick=async()=>{
   const id=q('#tid').value.trim();if(!id)return;q('#tm').textContent='Contacting Trakt…';
-  try{const r=await tauth('device/code',{client_id:id});
+  try{const verifier=b64(crypto.getRandomValues(new Uint8Array(32)));
+   const challenge=b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier)));
+   const r=await tauth('device/code',{client_id:id,code_challenge:challenge,code_challenge_method:'S256'});
    if(!r.ok)throw Error('Trakt answered '+r.status);const j=await r.json();
-   save('tdev',[{id,code:j.device_code,user:j.user_code,url:j.verification_url,wait:j.interval*1000,until:Date.now()+j.expires_in*1000}]);views.account();
+   save('tdev',[{id,verifier,code:j.device_code,user:j.user_code,url:j.verification_url,wait:j.interval*1000,until:Date.now()+j.expires_in*1000}]);views.account();
   }catch(e){q('#tm').textContent='Could not start: '+e.message}
  };
  if(d)poll();
@@ -189,7 +191,8 @@ const views={
   const [m,s]=await Promise.all(['movie','series'].map(x=>get(`${META}/catalog/${x}/top.json`)));
   if(t!==turn)return;
   const h=m.metas[0];items[h.id]=h;
-  app.innerHTML=`<div class="hero" style="--art:url('${encodeURI(h.background||'https://images.metahub.space/background/medium/'+h.id+'/img').replace(/'/g,'%27')}')"><h1>${esc(h.name)}</h1><button data-id="${esc(h.id)}">Watch</button></div>${load('continue').length?`<h2>Continue watching</h2><div class="row">${list(load('continue'))}</div>`:''}<section id="discover"><h2>${load('trakt')[0]?'Trending movies':'Popular movies'}</h2><div class="row">${list(m.metas.slice(0,12))}</div><h2>${load('trakt')[0]?'Trending shows':'Popular shows'}</h2><div class="row">${list(s.metas.slice(0,12))}</div>${load('trakt')[0]?'<h2>Most anticipated movies</h2><p class="mute">Loading…</p><h2>Most anticipated shows</h2><p class="mute">Loading…</p>':''}</section>`;
+  const connected=!!load('trakt')[0];
+  app.innerHTML=`<div class="hero" style="--art:url('${encodeURI(h.background||'https://images.metahub.space/background/medium/'+h.id+'/img').replace(/'/g,'%27')}')"><h1>${esc(h.name)}</h1><button data-id="${esc(h.id)}">Watch</button><button data-v="account" class="chip">${connected?'Manage Trakt connection':'Connect Trakt'}</button></div>${load('continue').length?`<h2>Continue watching</h2><div class="row">${list(load('continue'))}</div>`:''}<section id="discover"><h2>${connected?'Trending movies':'Popular movies'}</h2><div class="row">${list(m.metas.slice(0,12))}</div><h2>${connected?'Trending shows':'Popular shows'}</h2><div class="row">${list(s.metas.slice(0,12))}</div><h2>More movies</h2><div class="row">${list(m.metas.slice(12,24))}</div><h2>More shows</h2><div class="row">${list(s.metas.slice(12,24))}</div></section>`;
   const seasonal=document.createElement('section');seasonal.id='holiday';seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><p class="mute">Finding seasonal favorites…</p>';document.getElementById('discover').after(seasonal);
   get(`${META}/catalog/movie/top/search=christmas.json`).then(r=>{if(t!==turn||!document.getElementById('holiday'))return;const seen=new Set();const picks=(r.metas||[]).filter(x=>{const genres=(x.genre||[]).map(g=>String(g).toLowerCase());const name=String(x.name||'').toLowerCase();const seasonal=/christmas|holiday|santa|winter|noel|nutcracker/.test(name);const family=genres.some(g=>['family','animation','kids'].includes(g));if(!seasonal||(!family&&!genres.includes('adventure')))return false;if(seen.has(x.id))return false;seen.add(x.id);return true}).slice(0,12);seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><div class="row">'+(picks.length?list(picks):'<p class="mute">Seasonal picks will appear here when available.</p>')+'</div>'}).catch(()=>{if(t===turn&&document.getElementById('holiday'))seasonal.innerHTML='<h2>Holiday picks for kids &amp; family</h2><p class="mute">Seasonal picks are temporarily unavailable.</p>'});
   // Trakt discovery is an enhancement; the Cinemeta rows remain available if Trakt is not connected or unavailable.
