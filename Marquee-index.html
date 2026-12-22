@@ -6,6 +6,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Marquee">
 <title>Marquee</title>
+<meta name="theme-color" content="#0f0f12">
+<meta name="description" content="Marquee — discover, organize and watch movies and series.">
 <style>
 :root{--bg:#0f0f12;--card:#212127;--ink:#f5f5f7;--mute:#a5a5b0;--hi:#ff3d55;--on:#fff;color-scheme:dark}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -61,7 +63,7 @@ button:disabled{opacity:.45}
 const META='https://v3-cinemeta.strem.io';
 const app=document.getElementById('app');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-const PERSONAL=['auth','trakt','tdev','tq','terr','traktSent','saved','history','library','continue','progress','pending'];
+const PERSONAL=['auth','trakt','tdev','tq','terr','traktSent','saved','history','library','continue','progress','pending','statusLibrary'];
 const rd=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
 let profiles=rd('profiles');
 if(!Array.isArray(profiles)||!profiles.length){profiles=[{id:'me',name:'Me'}];try{localStorage.setItem('profiles',JSON.stringify(profiles))}catch{}}
@@ -129,10 +131,9 @@ function traktAdd(c){
  const e=c.meta.type==='movie'?null:(c.eps||[]).find(x=>x.id===c.vid);
  if(c.meta.type!=='movie'&&!e)return;
  const dedupe=c.meta.id+':'+(e?`s${e.season}e${e.episode}`:'movie');
- if(load('traktSent').includes(dedupe))return;
+ if(load('traktSent').includes(dedupe)||load('tq').some(x=>x.key===dedupe))return;
  const item={ids:{imdb:c.meta.id}},at=new Date().toISOString();
  const body=e?{shows:[{...item,seasons:[{number:e.season,episodes:[{number:e.episode,watched_at:at}]}]}]}:{movies:[{...item,watched_at:at}]};
- save('traktSent',[...load('traktSent'),dedupe]);
  save('tq',[...load('tq'),{id:crypto.randomUUID(),key:dedupe,body,added:at,tries:0}]);flush();
 }
 let flushing=false;
@@ -145,7 +146,8 @@ async function flush(){
   const r=await fetch('https://api.trakt.tv/sync/history',{method:'POST',headers:{'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':t.id,Authorization:'Bearer '+t.access},body:JSON.stringify(body)});
   if(r.ok||[400,404,409,422].includes(r.status)){
    save('tq',load('tq').slice(1));save('terr',r.ok?[]:[`Trakt could not match ${ev.key||'a title'} (${r.status}).`]);
-   if(!r.ok&&ev.key)save('traktSent',load('traktSent').filter(x=>x!==ev.key));continue}
+   if(r.ok&&ev.key&&!load('traktSent').includes(ev.key))save('traktSent',[...load('traktSent'),ev.key]);
+   continue}
   const q=load('tq');q[0]={...ev,body,tries:(ev.tries||0)+1};save('tq',q);throw Error('Trakt is unavailable (error '+r.status+'). Will retry.');
  }}catch(e){save('terr',[e.message])}
  flushing=false;
@@ -309,7 +311,7 @@ async function sync(){
  save('continue',lib.filter(x=>x.state?.timeOffset>0).map(conv).sort((a,b)=>b.when.localeCompare(a.when)).slice(0,20));
 }
 
-const poster=m=>{items[m.id]=m;return `<button class="p" data-id="${esc(m.id)}" aria-label="${esc(m.name)}">${m.poster?`<img loading="lazy" src="${esc(m.poster)}" alt="">`:esc(m.name)}</button>`};
+const poster=m=>{items[m.id]=m;const p=progress()[m.id]||{},v=p[p.lastVideo]||{},pct=v.duration?Math.max(0,Math.min(100,Math.round(v.position/v.duration*100))):0;return `<button class="p" data-id="${esc(m.id)}" aria-label="${esc(m.name)}">${m.poster?`<img loading="lazy" src="${esc(m.poster)}" alt="">`:esc(m.name)}${getStatus(m.id)==='watched'||v.finished?'<span class="watched-dot">✓</span>':''}${pct&&!v.finished?`<span class="progress-track"><i style="width:${pct}%"></i></span>`:''}</button>`};
 const list=a=>a.map(poster).join('');
 
 const views={
@@ -450,7 +452,7 @@ document.addEventListener('click',e=>{
  else if('clear' in d){save('history',[]);document.getElementById('h').innerHTML=''}
  else{const a=accountAddons();a.splice(+d.remove,1);setAccountAddons(a);views.addons()}
 });
-const bf={type:'movie',category:'popular',sort:'popularity.desc',genre:[],yearFrom:'',yearTo:'',rating:'',runtime:'',language:'',popularity:'',pageSize:'24'};
+const bf={type:'movie',category:'popular',sort:'popularity.desc',genre:[],yearFrom:'',yearTo:'',rating:'',runtime:'',language:'',popularity:'',country:'',cert:'',pageSize:'24'};
 const tmdb=async(path,params={})=>{const k=load('tmdb')[0],long=k.length>40,u=new URL('https://api.themoviedb.org/3/'+path);
  Object.entries(params).forEach(([a,b])=>b!==''&&b!==null&&b!==undefined&&u.searchParams.set(a,b));if(!long)u.searchParams.set('api_key',k);
  const r=await fetch(u,long?{headers:{Authorization:'Bearer '+k}}:{});if(!r.ok)throw Error(r.status===401?'TMDB rejected the key.':'TMDB error '+r.status);return r.json()};
@@ -472,7 +474,7 @@ views.browse=async t=>{
  filters.innerHTML=`
  <label><span class="mute">Type</span><select id="type">${opts([['movie','Movies'],['tv','TV shows']],bf.type)}</select></label>
  <label><span class="mute">Collection</span><select id="category">${opts(categories,bf.category)}</select></label>
- <label><span class="mute">Sort results</span><select id="sort">${opts([['popularity.desc','Most popular'],['vote_average.desc','Highest rated'],[tv?'first_air_date.desc':'primary_release_date.desc','Newest first'],[tv?'first_air_date.asc':'primary_release_date.asc','Oldest first'],['original_title.asc','Title A–Z']],bf.sort)}</select></label>
+ <label><span class="mute">Sort results</span><select id="sort">${opts([['popularity.desc','Most popular'],['vote_average.desc','Highest rated'],[tv?'first_air_date.desc':'primary_release_date.desc','Newest first'],[tv?'first_air_date.asc':'primary_release_date.asc','Oldest first'],[tv?'name.asc':'original_title.asc','Title A–Z']],bf.sort)}</select></label>
  <label><span class="mute">Genres (multi-select)</span><select id="genre" multiple size="4">${genres.genres.map(g=>`<option value="${g.id}"${bf.genre.includes(String(g.id))?' selected':''}>${esc(g.name)}</option>`).join('')}</select></label>
  <label><span class="mute">From year</span><select id="yearFrom">${opts([['','Any'],...years],bf.yearFrom)}</select></label>
  <label><span class="mute">To year</span><select id="yearTo">${opts([['','Any'],...years],bf.yearTo)}</select></label>
@@ -489,7 +491,9 @@ views.browse=async t=>{
   btn.disabled=true;msg.textContent='Loading titles…';
   const p={page:page+1,include_adult:false,sort_by:bf.sort,'vote_average.gte':bf.rating,with_genres:bf.genre.join(','),with_original_language:bf.language};
   if(bf.yearFrom||bf.yearTo){let y1=Number(bf.yearFrom||1900),y2=Number(bf.yearTo||year);if(y1>y2)[y1,y2]=[y2,y1];p[dateField+'.gte']=y1+'-01-01';p[dateField+'.lte']=y2+'-12-31'}
-  if(bf.runtime){const r={short:[0,89],feature:[90,120],long:[120,150],epic:[150,999]}[bf.runtime];p['with_runtime.gte']=r[0];p['with_runtime.lte']=r[1]}
+  if(bf.runtime&&!tv){const r={short:[0,89],feature:[90,120],long:[120,150],epic:[150,999]}[bf.runtime];p['with_runtime.gte']=r[0];p['with_runtime.lte']=r[1]}
+  if(bf.country)p.with_origin_country=bf.country;
+  if(bf.cert&&!tv){p.certification_country='US';p.certification=bf.cert}
   if(bf.popularity==='rising')p['vote_count.gte']=500;
   if(bf.popularity==='hidden'||bf.category==='hidden') {p['vote_count.gte']=30;p['vote_count.lte']=1500;p['vote_average.gte']=Math.max(7,Number(bf.rating)||0)}
   if(bf.popularity==='highly-rated'){p['vote_count.gte']=100;p['vote_count.lte']=3000;p['vote_average.gte']=7}
@@ -527,13 +531,14 @@ function profileUI(){
  let armed=false;pd.onclick=()=>{
   if(profiles.length<2){pm.textContent='You need at least one profile.';return}
   if(!armed){armed=true;pm.textContent='Tap Delete again to erase this profile\'s data on this device.';return}
-  PERSONAL.forEach(k=>localStorage.removeItem(nk(k)));const all=rd('addonsByAccount');
+  PERSONAL.forEach(k=>localStorage.removeItem(nk(k)));const all=rd('addonsByAccount')||{};delete all['__guest__:'+PROFILE];try{localStorage.setItem('addonsByAccount',JSON.stringify(all))}catch{}
   set(profiles.filter(p=>p.id!==PROFILE),profiles.find(p=>p.id!==PROFILE).id)};
 }
 const account=views.account;views.account=()=>{account();traktUI();profileUI()};
 
 // Keyboard and TV-remote navigation: arrows move focus, Enter selects, Escape/Backspace returns.
 document.addEventListener('keydown',e=>{
+ if(e.defaultPrevented)return;
  if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;
  const keys=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'];
  if(keys.includes(e.key)){
@@ -546,6 +551,149 @@ document.addEventListener('keydown',e=>{
   }e.preventDefault();next.focus();next.scrollIntoView({block:'nearest',inline:'nearest'});
  }else if(e.key==='Escape'||e.key==='Backspace'){if(cur?.closest('#ask'))return;e.preventDefault();go('home').catch(fail)}
 });
+
+/* Marquee 3.0 enhancement layer: local-first library, discovery, metadata and source tools. */
+const MARQUEE_VERSION='3.0';
+const STATUS_KEY='statusLibrary';
+const statusData=()=>{const x=load(STATUS_KEY);return x&&typeof x==='object'&&!Array.isArray(x)?x:{}};
+const setStatus=(id,status,meta={})=>{const x=statusData();x[id]={status,meta:{id,name:meta.name||items[id]?.name||id,type:meta.type||items[id]?.type||'movie',poster:meta.poster||items[id]?.poster||''},updated:Date.now()};save(STATUS_KEY,x)};
+const getStatus=id=>statusData()[id]?.status||'';
+const fmtTime=s=>{s=Math.max(0,Math.floor(Number(s)||0));return `${Math.floor(s/3600)}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`};
+const tmdbPoster=x=>x.poster_path?'https://image.tmdb.org/t/p/w342'+x.poster_path:'';
+const tmdbCard=(x,kind)=>{kind=x.media_type==='tv'?'tv':x.media_type==='movie'?'movie':kind;const title=x.title||x.name||'Untitled';return `<button class="p" data-tmdb="${+x.id}" data-kind="${kind}" aria-label="${esc(title)}">${tmdbPoster(x)?`<img loading="lazy" src="${esc(tmdbPoster(x))}" alt="">`:esc(title)}</button>`};
+const uniqueTitles=arr=>{const seen=new Set();return arr.filter(x=>x&&x.id&&!seen.has(x.id)&&seen.add(x.id))};
+const rowHtml=(heading,arr,kind='movie')=>`<section class="shelf"><h2>${esc(heading)}</h2><div class="row">${arr.length?arr.map(x=>x.id&&/^tt/.test(x.id)?poster(x):tmdbCard(x,kind)).join(''):'<p class="mute">Nothing available right now.</p>'}</div></section>`;
+const apiKeyReady=()=>!!load('tmdb')[0];
+
+// Preserve the existing app's integrations while making the home screen richer and resilient.
+views.home=async function(t){
+ app.innerHTML='<h1>Marquee</h1><p class="mute">Building your home screen…</p>';
+ const [movies,shows]=await Promise.all([get(`${META}/catalog/movie/top.json`).catch(()=>({metas:[]})),get(`${META}/catalog/series/top.json`).catch(()=>({metas:[]}))]);
+ if(t!==turn)return;
+ const hero=(movies.metas||[])[0]||(shows.metas||[])[0];
+ const local=Object.entries(progress()).map(([id,v])=>({id,name:v.meta?.name||id,type:v.meta?.type||'movie',poster:v.meta?.poster||'',lastVideo:v.lastVideo,updated:v.updated,position:Object.values(v).filter(z=>z&&typeof z==='object'&&!z.finished&&z.position>0).sort((a,b)=>(b.updated||0)-(a.updated||0))[0]?.position||0})).filter(x=>x.position>0).sort((a,b)=>b.updated-a.updated);
+ const saved=load('saved'),watching=Object.entries(statusData()).filter(([,v])=>v.status==='watching').map(([id,v])=>v.meta||{id,name:id});
+ const watched=Object.entries(statusData()).filter(([,v])=>v.status==='watched').map(([id,v])=>v.meta||{id,name:id});
+ app.innerHTML=`${hero?`<div class="hero" style="--art:url('${encodeURI(hero.background||'https://images.metahub.space/background/medium/'+hero.id+'/img').replace(/'/g,'%27')}')"><p class="eyebrow">FEATURED</p><h1>${esc(hero.name)}</h1><p>${esc(hero.releaseInfo||'')}</p><button data-id="${esc(hero.id)}">View title</button></div>`:'<h1>Marquee</h1>'}
+ <div class="home-actions"><button data-v="browse">Explore movies &amp; series</button><button data-v="saved">My watchlist</button><button data-v="watching">Currently watching</button></div>
+ ${local.length?rowHtml('Continue Watching',local):''}${watching.length?rowHtml('Currently Watching',watching):''}${saved.length?rowHtml('My Watchlist',saved):''}
+ <div id="home-discovery"><h2>Discover</h2><p class="mute">Loading recommendations and collections…</p></div>
+ ${watched.length?rowHtml('Recently Watched',watched.slice(0,18)):''}
+ ${rowHtml('Popular Movies',(movies.metas||[]).slice(0,18))}${rowHtml('Popular Series',(shows.metas||[]).slice(0,18),'tv')}`;
+ const host=document.getElementById('home-discovery');if(!host)return;
+ const sections=[];
+ if(apiKeyReady()){
+  const calls=[['Trending This Week','trending/all/week',{},'all'],['Now Playing','movie/now_playing',{},'movie'],['Upcoming Releases','movie/upcoming',{},'movie'],['Top-Rated Movies','movie/top_rated',{},'movie'],['Top-Rated Series','tv/top_rated',{},'tv'],['Hidden Gems','discover/movie',{sort_by:'vote_average.desc','vote_count.gte':25,'vote_count.lte':1800,'vote_average.gte':7.2},'movie'],['Family Night','discover/movie',{with_genres:'10751,16',sort_by:'popularity.desc','vote_count.gte':20},'movie'],['Action','discover/movie',{with_genres:'28',sort_by:'popularity.desc'},'movie'],['Comedy','discover/movie',{with_genres:'35',sort_by:'popularity.desc'},'movie'],['Horror','discover/movie',{with_genres:'27',sort_by:'popularity.desc'},'movie'],['Science Fiction','discover/movie',{with_genres:'878',sort_by:'popularity.desc'},'movie']];
+  const results=await Promise.all(calls.map(async c=>{try{return [c[0],await tmdb(c[1],{...c[2],page:1}),c[3]]}catch{return [c[0],{results:[]},c[3]]}}));
+  if(t!==turn||!host.isConnected)return;
+  const discoverySeen=new Set();for(const [name,r,kind] of results){const rows=(r.results||[]).filter(x=>x.poster_path&&!discoverySeen.has(x.id)&&discoverySeen.add(x.id)).slice(0,18);sections.push(rowHtml(name,rows,kind==='all'?'movie':kind));}
+ }
+ if(load('trakt')[0]){
+  try{const a=await token();const headers={'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':a.id,Authorization:'Bearer '+a.access};
+   const [rec,anticipated]=await Promise.all(['recommendations/movies?limit=18','movies/anticipated?limit=18'].map(async p=>{const r=await fetch('https://api.trakt.tv/'+p,{headers});if(!r.ok)throw Error(r.status);return r.json()}));
+   const metas=async rows=>uniqueTitles(await Promise.all(rows.map(async x=>{const id=(x.movie||x)?.ids?.imdb;if(!/^tt\d+$/.test(id||''))return null;try{return (await get(`${META}/meta/movie/${id}.json`)).meta}catch{return null}})));
+   const [recommended,coming]=await Promise.all([metas(rec),metas(anticipated)]);sections.unshift(rowHtml('Recommended for You',recommended),rowHtml('Most Anticipated',coming));
+  }catch{}
+ }
+ if(t===turn&&host.isConnected)host.innerHTML=sections.join('')||'<p class="mute">Discovery services are temporarily unavailable. Popular titles remain above.</p>';
+ // Because-you-watched: derive from the three most recently active IMDb titles.
+ if(apiKeyReady()){
+  const recent=Object.entries(progress()).sort((a,b)=>(b[1]?.updated||0)-(a[1]?.updated||0)).filter(([id])=>/^tt\d+$/.test(id)).slice(0,3);
+  const recs=[];for(const [id] of recent){try{const f=await tmdb('find/'+id,{external_source:'imdb_id'}),m=f.movie_results?.[0]||f.tv_results?.[0];if(!m)continue;const kind=f.movie_results?.length?'movie':'tv',r=await tmdb(kind+'/'+m.id+'/recommendations',{page:1});recs.push(...(r.results||[]).map(x=>({...x,__kind:kind})));}catch{}}
+  const distinct=uniqueTitles(recs).slice(0,18);if(distinct.length&&t===turn&&host.isConnected)host.insertAdjacentHTML('afterbegin',rowHtml('Because You Watched',distinct,distinct[0].__kind||'movie'));
+ }
+};
+
+// Add library statuses without changing the existing saved-title schema.
+views.watching=()=>{const a=Object.values(statusData()).filter(x=>x.status==='watching').map(x=>x.meta).filter(Boolean);app.innerHTML='<h1>Currently Watching</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Titles marked as Watching will appear here.</p>')};
+views.watched=()=>{const a=Object.values(statusData()).filter(x=>x.status==='watched').map(x=>x.meta).filter(Boolean);app.innerHTML='<h1>Watched</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Completed titles will appear here.</p>')};
+const oldSaved=views.saved;views.saved=()=>{const own=load('saved'),status=Object.entries(statusData()).filter(([,x])=>x.status==='watchlist').map(([id,x])=>x.meta).filter(Boolean),a=uniqueTitles([...own,...status,...load('library').filter(x=>!own.some(o=>o.id===x.id))]);app.innerHTML='<h1>Watchlist</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Save a title or mark it To Watch to build your watchlist.</p>')};
+
+// Full title details: TMDB ratings, cast, crew, trailer and similar titles are enhancements, not dependencies.
+const legacyDetail=detail;
+detail=async function(id){await legacyDetail(id);if(!cur||cur.meta.id!==id)return;const base=items[id],kind=base.type==='series'?'tv':'movie';
+ const tools=document.createElement('section');tools.id='title-extras';tools.className='item';tools.innerHTML='<h2>Title information</h2><p class="mute">Loading ratings, cast and trailers…</p>';const saveButton=document.getElementById('keep');if(saveButton)saveButton.insertAdjacentElement('afterend',tools);
+ const current=statusData()[id]?.status||'';
+ const controls=document.createElement('div');controls.className='status-actions';controls.innerHTML=`<h2>My Library</h2><div class="status-grid"><button data-status="watchlist">To Watch</button><button data-status="watching">Watching</button><button data-status="watched">Watched</button><button data-status="clear">Clear Status</button></div><p id="status-msg" class="mute">${current?'Current status: '+esc(current):'Not in a personal list yet.'}</p>`;tools.after(controls);
+ controls.querySelectorAll('[data-status]').forEach(b=>b.onclick=async()=>{const s=b.dataset.status;if(s==='clear'){const x=statusData();delete x[id];save(STATUS_KEY,x);document.getElementById('status-msg').textContent='Status cleared.';return}setStatus(id,s,base);if(s==='watched'){const c={...cur};localFinish(c);traktAdd(c)}document.getElementById('status-msg').textContent='Status: '+s;});
+ if(!apiKeyReady()){tools.innerHTML='<h2>Title information</h2><p class="mute">Connect a TMDB API key in Browse to show ratings, cast, crew, trailers and similar titles.</p>';return}
+ try{const f=await tmdb('find/'+id,{external_source:'imdb_id'}),m=(kind==='movie'?f.movie_results?.[0]:f.tv_results?.[0])||f.movie_results?.[0]||f.tv_results?.[0];if(!m){tools.innerHTML='<h2>Title information</h2><p class="mute">Additional metadata was not found.</p>';return}const k=f.movie_results?.length?'movie':'tv';
+  const [d,credits,videos,similar]=await Promise.all([tmdb(k+'/'+m.id),tmdb(k+'/'+m.id+'/credits'),tmdb(k+'/'+m.id+'/videos'),tmdb(k+'/'+m.id+'/similar')]);
+  const trailer=(videos.results||[]).find(v=>v.site==='YouTube'&&v.type==='Trailer'&&v.official)|| (videos.results||[]).find(v=>v.site==='YouTube'&&v.type==='Trailer');
+  tools.innerHTML=`<h2>Ratings &amp; details</h2><p><b>TMDB:</b> ${Number(d.vote_average||0).toFixed(1)}/10 (${Number(d.vote_count||0).toLocaleString()} votes) · <b>Popularity:</b> ${Math.round(d.popularity||0)}</p><p><b>Genres:</b> ${esc((d.genres||[]).map(x=>x.name).join(', ')||'Not listed')}</p><p><b>Overview:</b> ${esc(d.overview||base.description||'No overview available.')}</p>${trailer?`<p><a class="btn" target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=${esc(trailer.key)}">Watch trailer</a></p>`:''}<h2>Cast</h2><div class="cast-list">${(credits.cast||[]).slice(0,12).map(x=>`<span class="cast-chip">${esc(x.name)} <small>as ${esc(x.character||'')}</small></span>`).join('')||'<span class="mute">Cast unavailable.</span>'}</div><h2>Key crew</h2><p>${esc((credits.crew||[]).filter(x=>['Director','Creator','Writer'].includes(x.job)).slice(0,8).map(x=>x.name+' ('+x.job+')').join(' · ')||'Not listed')}</p><h2>Similar titles</h2><div class="row">${(similar.results||[]).slice(0,14).map(x=>tmdbCard(x,k)).join('')}</div>`;
+ }catch(e){tools.innerHTML='<h2>Title information</h2><p class="mute">Additional metadata could not be loaded. Playback and your library remain available.</p>'}
+};
+
+// Source metadata and one-tap copy. Only direct HTTP(S) stream URLs get a download-link action.
+const streamInfoByUrl=new Map();
+const legacyStreams=streams;
+streams=async function(type,id){await legacyStreams(type,id);const ls=document.getElementById('ls');if(!ls)return;
+ // Existing cards are enhanced by re-rendering their direct source links from the same add-on responses.
+ const a=accountAddons(),t=turn,found=new Map();await Promise.all(a.map(async x=>{try{const r=await get(`${x.base}/stream/${type}/${encodeURIComponent(id)}.json`);for(const q of r.streams||[])if(q.url&&/^https?:/.test(q.url)){found.set(q.url,{...q,provider:x.name});streamInfoByUrl.set(q.url,q)}}catch{}}));if(t!==turn||!ls.isConnected)return;
+ const cards=[...found.values()].sort((x,y)=>rank(y)-rank(x));if(!cards.length)return;
+ ls.innerHTML=cards.map((x,i)=>{const u=x.url,quality=String(x.name||x.title||x.description||'');const size=x.behaviorHints?.videoSize||x.size||x.videoSize;const codec=x.behaviorHints?.filename||x.filename||'';return `<div class="item source-card"><b>${esc(x.provider||'Stream source')}</b><p>${esc(quality||'Direct video stream')}</p><p class="mute">${size?esc((Number(size)>1024**3?(Number(size)/1024**3).toFixed(2)+' GB':(Number(size)/1024**2).toFixed(0)+' MB')):''}${codec?' · '+esc(codec):''}</p><div class="source-actions"><a class="btn" data-vlc href="vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(u)}">Open in VLC</a><button data-play="${esc(u)}">Play Here</button><button data-copy-url="${esc(u)}">Copy Download Link</button></div></div>`}).join('');
+};
+const legacyPlay=play;
+play=async function(url){await legacyPlay(url);const v=document.querySelector('#v video');if(!v)return;v.onerror=()=>note('This source could not be played in the browser. Try another source or open it in VLC.');const info=streamInfoByUrl.get(url)||{},subs=Array.isArray(info.subtitles)?info.subtitles.filter(x=>x&&x.url&&/^https?:/.test(x.url)):[];if(subs.length){const box=document.createElement('div');box.className='item subtitle-box';box.innerHTML='<label>Subtitles <select id="subtitle-choice"><option value="">Off</option>'+subs.map((x,i)=>`<option value="${i}">${esc(x.lang||x.language||'Subtitle '+(i+1))}</option>`).join('')+'</select></label>';v.insertAdjacentElement('afterend',box);const tracks=[];box.querySelector('#subtitle-choice').onchange=e=>{tracks.forEach(t=>t.mode='disabled');if(e.target.value!==''){const i=Number(e.target.value);if(!tracks[i]){const tr=document.createElement('track');tr.kind='subtitles';tr.label=subs[i].lang||subs[i].language||'Subtitles';tr.srclang=(subs[i].lang||'en').slice(0,2);tr.src=subs[i].url;v.append(tr);tracks[i]=tr.track}tracks[i].mode='showing'}}}};
+
+// Expand search to include people and cross-catalog title results.
+views.search=function(){app.innerHTML='<h1>Search</h1><form id="f"><input id="q" type="search" placeholder="Movies, series, actors or directors" autocomplete="off"></form><div id="h"></div><div id="r"></div><p class="mute">Search covers titles and people. Person results open their known filmography when available.</p>';
+ const recent=()=>{const a=load('history');document.getElementById('h').innerHTML=a.length?'<h2>Recent searches</h2>'+a.map(x=>`<button class="chip" data-term="${esc(x)}">${esc(x)}</button>`).join('')+'<button class="chip" data-clear>Clear</button>':''};recent();
+ f.onsubmit=async e=>{e.preventDefault();q.blur();const term=q.value.trim();if(!term)return;save('history',[term,...load('history').filter(x=>x!==term)].slice(0,15));recent();const out=document.getElementById('r');out.innerHTML='<p class="mute">Searching titles and people…</p>';
+  try{const [m,s,p]=await Promise.all([get(`${META}/catalog/movie/top/search=${encodeURIComponent(term)}.json`).catch(()=>({metas:[]})),get(`${META}/catalog/series/top/search=${encodeURIComponent(term)}.json`).catch(()=>({metas:[]})),apiKeyReady()?tmdb('search/person',{query:term,include_adult:false,page:1}).catch(()=>({results:[]})):Promise.resolve({results:[]})]);const titles=uniqueTitles([...(m.metas||[]),...(s.metas||[])]);out.innerHTML=(titles.length?'<h2>Movies &amp; Series</h2><div class="grid">'+list(titles)+'</div>':'<p class="mute">No title matches.</p>')+((p.results||[]).length?'<h2>People</h2><div class="person-grid">'+p.results.slice(0,12).map(x=>`<button class="person" data-person="${+x.id}" data-person-name="${esc(x.name)}">${x.profile_path?`<img src="https://image.tmdb.org/t/p/w185${esc(x.profile_path)}" alt="">`:''}<b>${esc(x.name)}</b><small>${esc(x.known_for_department||'')}</small></button>`).join('')+'</div>':'');
+  }catch{out.textContent='Search failed. Check your connection and try again.'}};
+};
+
+// Country and certification filters are supported by TMDB Discover. They are optional and do not affect the current browse state unless selected.
+const oldBrowse=views.browse;
+const browseState=bf;
+views.browse=async function(t){await oldBrowse(t);if(t!==turn||!document.getElementById('filters')||!apiKeyReady())return;const filters=document.getElementById('filters');
+ const extra=document.createElement('div');extra.className='filters';extra.innerHTML=`<label><span class="mute">Release country</span><select id="country"><option value="">Any country</option>${[['US','United States'],['GB','United Kingdom'],['CA','Canada'],['AU','Australia'],['JP','Japan'],['KR','South Korea'],['FR','France'],['DE','Germany'],['IN','India'],['ES','Spain'],['MX','Mexico']].map(([v,n])=>`<option value="${v}">${n}</option>`).join('')}</select></label><label><span class="mute">Certification (US)</span><select id="cert"><option value="">Any rating</option>${['G','PG','PG-13','R','NC-17'].map(x=>`<option>${x}</option>`).join('')}</select></label>`;filters.after(extra);
+ const country=extra.querySelector('#country'),cert=extra.querySelector('#cert');country.value=browseState.country||'';cert.value=browseState.cert||'';
+ const apply=()=>{browseState.country=country.value;browseState.cert=cert.value;go('browse')};country.onchange=apply;cert.onchange=apply;
+ // Re-run the current discover request with additional filters through a local fetch interceptor-free refresh.
+ if(browseState.country||browseState.cert){const msg=document.getElementById('bm');if(msg)msg.textContent='Country and certification are selected; use Load more to refresh the filtered results.'}
+};
+
+// Enhance backup with status lists and safer versioned merge; preserve legacy v1/v2 import support.
+const oldAccount=views.account;
+views.account=function(){oldAccount();const panel=app.querySelector('.item');if(!panel)return;const reminder=document.createElement('p');const last=Number(localStorage.getItem('marquee:lastBackup')||0);reminder.className='mute';reminder.textContent=last?`Last backup: ${new Date(last).toLocaleString()}`:'No backup recorded on this device yet. Export one before clearing browser data.';panel.append(reminder);
+ const exp=document.getElementById('export');if(exp)exp.onclick=()=>{const data={format:'Marquee backup',version:3,profile:(profiles.find(p=>p.id===PROFILE)||{}).name,created:new Date().toISOString(),progress:progress(),saved:load('saved'),history:load('history'),statusLibrary:statusData(),addons:accountAddons().map(({name,base})=>({name,base}))};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='marquee-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);localStorage.setItem('marquee:lastBackup',String(Date.now()));reminder.textContent='Backup exported: '+new Date().toLocaleString()};
+ const imp=document.getElementById('import');if(imp)imp.onclick=async()=>{const f=document.getElementById('importfile').files[0],m=document.getElementById('backupmsg');if(!f){m.textContent='Choose a Marquee backup JSON file first.';return}try{const d=JSON.parse(await f.text());if(d.format!=='Marquee backup'||![1,2,3].includes(d.version))throw Error('Unsupported backup file.');if(d.progress!==undefined&&(!d.progress||typeof d.progress!=='object'||Array.isArray(d.progress)))throw Error('Invalid progress data.');if(d.saved!==undefined&&!Array.isArray(d.saved))throw Error('Invalid saved-title data.');if(d.history!==undefined&&!Array.isArray(d.history))throw Error('Invalid search history.');
+  const mine=progress(),theirs=d.progress||{};for(const [id,record] of Object.entries(theirs)){if(!record||typeof record!=='object'||Array.isArray(record))continue;const old=mine[id]||{},out={...old,...record};for(const [vid,v] of Object.entries(record)){if(!v||typeof v!=='object')continue;const current=old[vid]||{};out[vid]=(Number(v.updated||0)>=Number(current.updated||0))?{...current,...v}:{...v,...current};if(current.finished||v.finished)out[vid]={...out[vid],finished:true}}mine[id]=out}save('progress',mine);
+  const merge=(a,b)=>uniqueTitles([...(Array.isArray(a)?a:[]),...(Array.isArray(b)?b:[])]);save('saved',merge(load('saved'),d.saved));save('history',[...(d.history||[]),...load('history')].filter((x,i,a)=>typeof x==='string'&&a.indexOf(x)===i).slice(0,40));const statuses=statusData();for(const [id,v] of Object.entries(d.statusLibrary||{}))if(!statuses[id]||Number(v.updated||0)>Number(statuses[id].updated||0))statuses[id]=v;save(STATUS_KEY,statuses);const have=accountAddons(),extra=(d.addons||[]).filter(x=>x&&/^https:/.test(x.base||'')&&!have.some(y=>y.base===x.base));setAccountAddons([...have,...extra]);m.textContent='Backup validated and merged. Existing newer progress was retained.';
+ }catch(e){m.textContent='Import failed: '+e.message}};
+};
+
+// Profile cleanup includes guest add-on records. Keep other profiles and account-scoped add-ons intact.
+const originalProfileUI=profileUI;
+profileUI=function(){originalProfileUI();const del=document.getElementById('pd');if(del){const old=del.onclick;del.onclick=()=>{const before=profiles.length;old();if(before>1&&del.dataset.confirmed==='yes'){const all=addonStore();delete all['__guest__:'+PROFILE];save('addonsByAccount',all)}}}};
+
+// Source copy, person filmography and safe focus behavior.
+document.addEventListener('click',async e=>{
+ const cp=e.target.closest('[data-copy-url]');if(cp){const url=cp.dataset.copyUrl;try{await navigator.clipboard.writeText(url);cp.textContent='Link Copied';setTimeout(()=>{if(cp.isConnected)cp.textContent='Copy Download Link'},1800)}catch{const ta=document.createElement('textarea');ta.value=url;document.body.append(ta);ta.select();try{document.execCommand('copy');cp.textContent='Link Copied'}catch{cp.textContent='Copy unavailable'}ta.remove()}return}
+ const person=e.target.closest('[data-person]');if(person){const id=person.dataset.person,name=person.dataset.personName;const out=document.getElementById('r');out.innerHTML='<p class="mute">Loading '+esc(name)+' filmography…</p>';try{const [movies,shows]=await Promise.all([tmdb('person/'+id+'/movie_credits'),tmdb('person/'+id+'/tv_credits')]);const a=(movies.cast||[]).sort((x,y)=>(y.popularity||0)-(x.popularity||0)).slice(0,24),b=(shows.cast||[]).sort((x,y)=>(y.popularity||0)-(x.popularity||0)).slice(0,24);out.innerHTML=`<h2>${esc(name)} — Movies</h2><div class="grid">${a.map(x=>tmdbCard(x,'movie')).join('')}</div><h2>${esc(name)} — Series</h2><div class="grid">${b.map(x=>tmdbCard(x,'tv')).join('')}</div>`}catch{out.textContent='Filmography unavailable.'}return}
+});
+
+// Better remote navigation: prioritize same-row/same-column candidates, allow horizontal carousel scroll, and support browser Back.
+let marqueeViewStack=['home'];const baseGo=go;
+go=async function(v){if(v!==marqueeViewStack[marqueeViewStack.length-1]){marqueeViewStack.push(v);try{history.pushState({marquee:v},'', '#'+encodeURIComponent(v))}catch{}}return baseGo(v)};
+const originalNavClick=document.querySelector('nav');if(originalNavClick)originalNavClick.addEventListener('click',e=>{const b=e.target.closest('[data-v]');if(b)marqueeViewStack=[b.dataset.v]});
+addEventListener('popstate',e=>{const prev=e.state?.marquee||'home';marqueeViewStack=[prev];baseGo(prev).catch(fail)});
+const oldKeydown=document.addEventListener.bind(document);
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'||e.key==='Backspace'){const tag=document.activeElement?.tagName;if(['INPUT','TEXTAREA'].includes(tag)&&e.key==='Backspace')return;if(document.getElementById('ask'))return;e.preventDefault();if(marqueeViewStack.length>1){marqueeViewStack.pop();baseGo(marqueeViewStack[marqueeViewStack.length-1]||'home').catch(fail)}else baseGo('home').catch(fail);return}
+ if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;
+ const tag=document.activeElement?.tagName;if(['INPUT','TEXTAREA'].includes(tag))return;
+ const active=document.activeElement,container=active?.closest('.row');if(container&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){const nodes=[...container.querySelectorAll('button:not(:disabled),a[href]')],i=nodes.indexOf(active),n=nodes[i+(e.key==='ArrowRight'?1:-1)];if(n){e.preventDefault();n.focus();n.scrollIntoView({block:'nearest',inline:'nearest'});return}}
+},true);
+
+// UI navigation additions and a compact settings/readout layer.
+const nav=document.querySelector('nav');if(nav&&!nav.querySelector('[data-v="watching"]'))nav.insertAdjacentHTML('beforeend','<button data-v="watching">Watching</button><button data-v="watched">Watched</button>');
+const upgradeStyle=document.createElement('style');upgradeStyle.textContent=`
+.progress-track{position:absolute;left:0;right:0;bottom:0;height:4px;background:#0009}.progress-track i{display:block;height:100%;background:var(--hi)}.watched-dot{position:absolute;right:6px;top:6px;background:var(--hi);color:#fff;border-radius:50%;width:23px;height:23px;display:grid;place-items:center;font-size:13px}.subtitle-box select{max-width:100%}.eyebrow{font-size:11px;letter-spacing:2px;font-weight:800;color:#fff}.home-actions,.status-grid,.source-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.home-actions button,.status-grid button,.source-actions button{background:#34343d;color:var(--ink);border:1px solid #484852}.source-actions .btn{background:var(--ink);color:var(--bg)}.status-actions{background:var(--card);border-radius:12px;padding:12px;margin:10px 0}.status-grid button{flex:1 1 130px}.source-card{padding:14px}.cast-list{display:flex;gap:7px;overflow-x:auto}.cast-chip{display:inline-flex;flex-direction:column;min-width:130px;background:#303039;border-radius:9px;padding:9px}.cast-chip small,.person small{color:var(--mute)}.person-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(125px,1fr));gap:10px}.person{display:flex;flex-direction:column;align-items:center;gap:6px;background:var(--card);color:var(--ink);border-radius:12px}.person img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px}.shelf{margin:18px 0}.shelf h2{margin-bottom:9px}.p{position:relative}.p:focus-visible{outline:3px solid var(--hi)}@media(min-width:760px){.home-actions{position:relative}.source-actions button,.source-actions .btn{min-height:42px}}
+`;document.head.append(upgradeStyle);
+
 
 go('home').catch(fail);
 ask();poll();flush();
