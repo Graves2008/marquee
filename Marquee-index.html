@@ -61,17 +61,27 @@ button:disabled{opacity:.45}
 const META='https://v3-cinemeta.strem.io';
 const app=document.getElementById('app');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-const load=k=>{try{return JSON.parse(localStorage.getItem(k))||[]}catch{return[]}};
-const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const PERSONAL=['auth','trakt','tdev','tq','terr','traktSent','saved','history','library','continue','progress','pending'];
+const rd=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
+let profiles=rd('profiles');
+if(!Array.isArray(profiles)||!profiles.length){profiles=[{id:'me',name:'Me'}];try{localStorage.setItem('profiles',JSON.stringify(profiles))}catch{}}
+let PROFILE=localStorage.getItem('profile');
+if(!profiles.some(p=>p.id===PROFILE)){PROFILE=profiles[0].id;try{localStorage.setItem('profile',PROFILE)}catch{}}
+const nk=k=>PERSONAL.includes(k)?`p:${PROFILE}:${k}`:k;
+// Data saved before profiles existed is copied (not deleted) into the first profile.
+if(PROFILE===profiles[0].id)PERSONAL.forEach(k=>{try{if(localStorage.getItem(k)!==null&&localStorage.getItem(nk(k))===null)localStorage.setItem(nk(k),localStorage.getItem(k))}catch{}});
+const load=k=>{try{return JSON.parse(localStorage.getItem(nk(k)))||[]}catch{return[]}};
+const save=(k,v)=>{try{localStorage.setItem(nk(k),JSON.stringify(v))}catch{}};
+const loadObj=k=>{const x=rd(nk(k));return x&&typeof x==='object'&&!Array.isArray(x)?x:{}};
 const progress=()=>{const x=load('progress');return Array.isArray(x)?{}:x};
 const putProgress=(id,v)=>{const p=progress();p[id]={...(p[id]||{}),...v,updated:Date.now()};save('progress',p)};
 const localPosition=(id,vid)=>progress()[id]?.[vid]||null;
 const localFinish=c=>{const p=progress(),old=p[c.meta.id]||{};old.meta={name:c.meta.name,type:c.meta.type,poster:c.meta.poster||''};old[c.vid]={...(old[c.vid]||{}),position:0,duration:old[c.vid]?.duration||0,finished:true,updated:Date.now()};old.lastVideo=c.vid;old.finishedAt=Date.now();p[c.meta.id]=old;save('progress',p)};
-const addonStore=()=>load('addonsByAccount')||{};
-const addonScope=()=>key()||'__guest__';
-const accountAddons=()=>{const all=addonStore(),scope=addonScope();return Object.prototype.hasOwnProperty.call(all,scope)?all[scope]:(scope==='__guest__'?(load('addons')||[]):[])};
+const addonStore=()=>loadObj('addonsByAccount');
+const addonScope=()=>key()||'__guest__:'+PROFILE;
+const accountAddons=()=>{const all=addonStore(),scope=addonScope();return Object.prototype.hasOwnProperty.call(all,scope)?all[scope]:(scope==='__guest__:'+profiles[0].id?(load('addons')||[]):[])};
 const setAccountAddons=a=>{const all=addonStore();all[addonScope()]=a;save('addonsByAccount',all)};
-const migrateAddons=()=>{const all=addonStore(),scope=addonScope();if(scope==='__guest__'||all[scope])return;if(!load('addonsMigrated')[0]){all[scope]=load('addons').filter(a=>!a.synced);save('addonsMigrated',[true]);save('addons',[])}else all[scope]=[];save('addonsByAccount',all)};
+const migrateAddons=()=>{const all=addonStore(),scope=addonScope();if(scope.startsWith('__guest__')||all[scope])return;if(!load('addonsMigrated')[0]){all[scope]=load('addons').filter(a=>!a.synced);save('addonsMigrated',[true]);save('addons',[])}else all[scope]=[];save('addonsByAccount',all)};
 const get=async u=>{const r=await fetch(u,{signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error(r.status);return r.json()};
 let items={},turn=0,cur=null,queue=Promise.resolve();
 
@@ -115,26 +125,32 @@ async function token(){
 }
 function traktAdd(c){
  if(!load('trakt')[0])return;
- if(!/^tt\d+$/.test(c.meta.id)){save('terr',['This title has no IMDb ID, so Trakt could not match it.']);return;}
- const dedupe=c.meta.id+':'+(c.meta.type==='movie'?'movie':c.vid);
+ if(!/^tt\d+$/.test(c.meta.id)){save('terr',['This title has no IMDb ID, so Trakt could not match it.']);return}
+ const e=c.meta.type==='movie'?null:(c.eps||[]).find(x=>x.id===c.vid);
+ if(c.meta.type!=='movie'&&!e)return;
+ const dedupe=c.meta.id+':'+(e?`s${e.season}e${e.episode}`:'movie');
  if(load('traktSent').includes(dedupe))return;
- const item={ids:{imdb:c.meta.id}},at=new Date().toISOString();let body;
- if(c.meta.type==='movie')body={movies:[{...item,watched_at:at}]};
- else{const e=c.eps.find(x=>x.id===c.vid);if(!e)return;body={shows:[{...item,seasons:[{number:e.season,episodes:[{number:e.episode,watched_at:at}]}]}]}}
- save('traktSent',[...load('traktSent'),dedupe]);save('traktSent',[...load('traktSent'),dedupe]);save('tq',[...load('tq'),body]);flush();
+ const item={ids:{imdb:c.meta.id}},at=new Date().toISOString();
+ const body=e?{shows:[{...item,seasons:[{number:e.season,episodes:[{number:e.episode,watched_at:at}]}]}]}:{movies:[{...item,watched_at:at}]};
+ save('traktSent',[...load('traktSent'),dedupe]);
+ save('tq',[...load('tq'),{id:crypto.randomUUID(),key:dedupe,body,added:at,tries:0}]);flush();
 }
 let flushing=false;
-// Unsent history stays queued and is retried the next time the app opens.
+// Events stay queued until Trakt accepts them. Rejected ones are dropped with a message so they cannot block the rest.
 async function flush(){
  if(flushing)return;flushing=true;
  try{while(load('tq').length){
   const t=await token();if(!t)break;
-  const r=await fetch('https://api.trakt.tv/sync/history',{method:'POST',headers:{'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':t.id,Authorization:'Bearer '+t.access},body:JSON.stringify(load('tq')[0])});
-  if(!r.ok)throw Error('Trakt error '+r.status);
-  save('tq',load('tq').slice(1));save('terr',[]);
+  const ev=load('tq')[0],body=ev.body||ev;
+  const r=await fetch('https://api.trakt.tv/sync/history',{method:'POST',headers:{'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':t.id,Authorization:'Bearer '+t.access},body:JSON.stringify(body)});
+  if(r.ok||[400,404,409,422].includes(r.status)){
+   save('tq',load('tq').slice(1));save('terr',r.ok?[]:[`Trakt could not match ${ev.key||'a title'} (${r.status}).`]);
+   if(!r.ok&&ev.key)save('traktSent',load('traktSent').filter(x=>x!==ev.key));continue}
+  const q=load('tq');q[0]={...ev,body,tries:(ev.tries||0)+1};save('tq',q);throw Error('Trakt is unavailable (error '+r.status+'). Will retry.');
  }}catch(e){save('terr',[e.message])}
  flushing=false;
 }
+setInterval(()=>{if(load('tq').length)flush()},60000);addEventListener('online',()=>flush());
 let polling=false;
 async function poll(){
  if(polling)return;polling=true;
@@ -153,7 +169,7 @@ function traktUI(){
  const t=load('trakt')[0],d=load('tdev')[0],n=load('tq').length;
  app.insertAdjacentHTML('beforeend','<div id="tk"><h2>Trakt</h2>'+(t?`<p>Connected. ${n?n+' waiting to send. '+esc(load('terr')[0]):''}</p><button id="toff">Disconnect Trakt</button>`:
   d?`<p>Open <a style="color:var(--hi)" target="_blank" rel="noopener" href="${esc(d.url)}">${esc(d.url)}</a> and enter this code:</p><p style="font-size:30px;font-weight:800;letter-spacing:4px">${esc(d.user)}</p><p class="mute">Leave Marquee open while Trakt authorization completes.</p><button id="toff">Cancel</button>`:
-  `<p class="mute">Create a Trakt API app, add this site's exact origin to its JavaScript (CORS) origins, then paste its Client ID below. Do not enter a Client Secret.</p><p class="mute">CORS origin: <b>${esc(location.origin)}</b></p><p><input id="tid" autocomplete="off" placeholder="Trakt Client ID"></p><button id="ton">Connect Trakt</button>`)+'<p id="tm" class="mute"></p></div>');
+  `<p class="mute">Create a Trakt API app, add this site's exact origin to its JavaScript (CORS) origins, then paste its Client ID below. Do not enter a Client Secret.</p><p class="mute">CORS origin: <b>${esc(location.origin)}</b></p><p><input id="tid" autocomplete="off" value="UPkzOu7VO7NF06loy-JjOXhto0cYcTydNfzHz3x9Abo" placeholder="Trakt Client ID"></p><button id="ton">Connect Trakt</button>`)+'<p id="tm" class="mute"></p></div>');
  const q=x=>app.querySelector(x);
  if(q('#toff'))q('#toff').onclick=()=>{['trakt','tdev','tq','terr'].forEach(k=>save(k,[]));views.account()};
  if(q('#ton'))q('#ton').onclick=async()=>{
@@ -346,17 +362,22 @@ const views={
   app.innerHTML='<h1>Account</h1>'+(key()?'<p><button id="now">Sync now</button> <button id="out">Sign out</button></p>':'<form id="f"><p><input id="em" type="email" placeholder="Stremio email" required></p><p><input id="pw" type="password" placeholder="Password" required></p><button>Sign in and sync</button></form>')+'<p id="msg" class="mute"></p><section class="item"><h2>Marquee backup</h2><p class="mute">Export local watch progress, saved titles, search history and account-scoped add-ons. Sign-in tokens and API keys are excluded.</p><p><button id="export">Export backup</button></p><p><input id="importfile" type="file" accept="application/json,.json"></p><button id="import">Import backup</button><p id="backupmsg" class="mute"></p></section>';
   const run=async()=>{msg.textContent='Syncing…';try{await sync();msg.textContent='Synced.'}catch(e){msg.textContent='Sync failed: '+e.message}};
   document.getElementById('export').onclick=()=>{
-   const data={format:'Marquee backup',version:1,created:new Date().toISOString(),progress:progress(),saved:load('saved'),history:load('history'),addonsByAccount:addonStore()};
+   const data={format:'Marquee backup',version:2,profile:(profiles.find(p=>p.id===PROFILE)||{}).name,created:new Date().toISOString(),progress:progress(),saved:load('saved'),history:load('history'),addons:accountAddons().map(({name,base})=>({name,base}))};
    const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='marquee-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();URL.revokeObjectURL(url);
    document.getElementById('backupmsg').textContent='Backup exported.';
   };
   document.getElementById('import').onclick=async()=>{
    const f=document.getElementById('importfile').files[0],m=document.getElementById('backupmsg');if(!f){m.textContent='Choose a Marquee backup JSON file first.';return}
-   try{const d=JSON.parse(await f.text());if(d.format!=='Marquee backup'||d.version!==1)throw Error('Unsupported backup file.');
-    save('progress',{...progress(),...(d.progress||{})});
+   try{const d=JSON.parse(await f.text());if(d.format!=='Marquee backup'||![1,2].includes(d.version))throw Error('Unsupported backup file.');
+    const mine=progress(),theirs=(d.progress&&typeof d.progress==='object'&&!Array.isArray(d.progress))?d.progress:{};
+    for(const [id,t] of Object.entries(theirs)){const m=mine[id];if(!m){mine[id]=t;continue}
+     const [lo,hi]=(t.updated||0)>(m.updated||0)?[m,t]:[t,m],out={...lo,...hi};
+     for(const v of new Set([...Object.keys(lo),...Object.keys(hi)]))if(lo[v]?.finished||hi[v]?.finished)out[v]={...(lo[v]||{}),...(hi[v]||{}),finished:true};
+     mine[id]=out}
+    save('progress',mine);
     const merge=(a,b)=>[...(Array.isArray(a)?a:[]),...(Array.isArray(b)?b:[])].filter((x,i,z)=>z.findIndex(y=>y.id===x.id)===i);
     save('saved',merge(load('saved'),d.saved));save('history',[...(d.history||[]),...load('history')].filter((x,i,a)=>a.indexOf(x)===i).slice(0,30));
-    const all=addonStore();for(const [k,v] of Object.entries(d.addonsByAccount||{}))all[k]=[...(all[k]||[]),...(v||[]).filter(x=>!(all[k]||[]).some(y=>y.base===x.base))];save('addonsByAccount',all);m.textContent='Backup imported. Local progress and saved titles restored.';
+    const have=accountAddons(),extra=(d.addons||[]).filter(x=>x&&/^https:/.test(x.base||'')&&!have.some(y=>y.base===x.base));setAccountAddons([...have,...extra]);m.textContent='Backup imported and merged. '+(d.version===1?'Add-ons in version 1 files are not restored. Add them again.':'');
    }catch(e){m.textContent='Import failed: '+e.message}
   };
   if(key()){now.onclick=run;out.onclick=()=>{['auth','library','continue'].forEach(k=>save(k,[]));migrateAddons();views.account()}}
@@ -498,7 +519,18 @@ document.addEventListener('click',async e=>{const el=e.target.closest('[data-tmd
   items[id]={id,type,name:el.getAttribute('aria-label'),poster:el.querySelector('img')?.src||''};await detail(id);
  }catch{fail()}
 });
-const account=views.account;views.account=()=>{account();traktUI()};
+function profileUI(){
+ app.insertAdjacentHTML('beforeend',`<section class="item" id="pf"><h2>Profiles</h2><p class="mute">Each profile has its own history, progress, lists, Trakt and Stremio logins.</p>${profiles.map(p=>`<p><button data-pid="${esc(p.id)}"${p.id===PROFILE?' disabled':''}>${esc(p.name)}${p.id===PROFILE?' (active)':''}</button></p>`).join('')}<p><input id="pn" placeholder="New profile name" maxlength="20"></p><button id="pa">Add profile</button> <button id="pd">Delete this profile</button><p id="pm" class="mute"></p></section>`);
+ const set=(p,id)=>{try{localStorage.setItem('profiles',JSON.stringify(p));if(id)localStorage.setItem('profile',id)}catch{}location.reload()};
+ app.querySelectorAll('[data-pid]').forEach(b=>b.onclick=()=>set(profiles,b.dataset.pid));
+ pa.onclick=()=>{const n=pn.value.trim();if(!n)return;const id='u'+Date.now().toString(36);set([...profiles,{id,name:n}],id)};
+ let armed=false;pd.onclick=()=>{
+  if(profiles.length<2){pm.textContent='You need at least one profile.';return}
+  if(!armed){armed=true;pm.textContent='Tap Delete again to erase this profile\'s data on this device.';return}
+  PERSONAL.forEach(k=>localStorage.removeItem(nk(k)));const all=rd('addonsByAccount');
+  set(profiles.filter(p=>p.id!==PROFILE),profiles.find(p=>p.id!==PROFILE).id)};
+}
+const account=views.account;views.account=()=>{account();traktUI();profileUI()};
 
 // Keyboard and TV-remote navigation: arrows move focus, Enter selects, Escape/Backspace returns.
 document.addEventListener('keydown',e=>{
