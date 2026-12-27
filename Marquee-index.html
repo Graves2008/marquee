@@ -744,9 +744,9 @@ const oldSaved=views.saved;views.saved=()=>{const own=load('saved'),status=Objec
 
 // Search connected Stremio add-ons for a specific future episode. Stremio series
 // stream IDs use the show's IMDb ID followed by :season:episode.
-async function searchUpcomingEpisodeSources(button, seriesImdbId, seasonEpisode){
+async function searchUpcomingEpisodeSources(button, seriesImdbId, seasonEpisode, target){
  const [season,episode]=seasonEpisode.split(':').map(Number);
- const out=document.getElementById(`episode-sources-${season}-${episode}`);if(!out)return;
+ const out=target||document.getElementById(`episode-sources-${season}-${episode}`);if(!out)return;
  const addons=accountAddons();button.disabled=true;out.innerHTML='<p class="mute">Checking your connected add-ons for this episode…</p>';
  const streamId=`${seriesImdbId}:${season}:${episode}`,found=new Map();let failed=0,left=addons.length;
  try{
@@ -918,7 +918,8 @@ const episodeBrowserStyle=document.createElement('style');episodeBrowserStyle.te
 .episode-card{display:grid;grid-template-columns:minmax(76px,34%) minmax(0,1fr);gap:10px;width:100%;margin:0 0 9px;padding:8px;text-align:left;align-items:center;background:var(--card);color:var(--ink);border:1px solid transparent;border-radius:10px}
 .episode-card img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:7px;background:#111}
 .episode-card:disabled{opacity:.68;cursor:default}.episode-card:focus-visible,.episode-season:focus-visible{outline:3px solid var(--hi);outline-offset:2px}
-.episode-name{display:block;font-weight:700;line-height:1.3}.episode-meta{display:block;color:var(--mute);font-size:12px;margin-top:5px}.episode-status{display:inline-block;margin-top:5px;font-size:11px;font-weight:700;color:var(--hi)}
+.episode-name{display:block;font-weight:700;line-height:1.3}.episode-meta{display:block;color:var(--mute);font-size:12px;margin-top:5px}.episode-entry{display:grid;gap:7px;margin:8px 0}.episode-source-actions{padding:0 10px 10px 72px}.episode-sources{margin-top:8px}.episode-sources:empty{display:none}.episode-sources .item{margin:7px 0}
+.episode-status{display:inline-block;margin-top:5px;font-size:11px;font-weight:700;color:var(--hi)}
 .episode-pane-title{font-size:14px;color:var(--mute);margin:2px 0 8px}
 @media(max-width:420px){.episode-browser{grid-template-columns:82px minmax(0,1fr);gap:7px}.episode-season{font-size:12px;padding:9px 5px}.episode-card{grid-template-columns: minmax(65px,32%) minmax(0,1fr);gap:7px;padding:7px}.episode-meta{font-size:11px}}
 @media(min-width:760px){.episode-browser{grid-template-columns:150px minmax(0,1fr);gap:16px}.episode-season{font-size:14px;padding:12px}.episode-list{max-height:78vh}.episode-card{grid-template-columns:190px minmax(0,1fr);padding:12px}}
@@ -940,7 +941,8 @@ const renderEpisodeSeason=async(n,focusEpisode=false)=>{
   const date=x.air_date||x.__video?.released||'';const video=cur.eps.find(v=>Number(v.season)===state.season&&Number(v.episode)===Number(x.episode_number));const future=date?episodeIsFuture(date):!video;const title=x.name||x.__video?.name||`Episode ${x.episode_number}`;
   const vid=video?.id||x.__video?.id||`${cur.meta.id}:${state.season}:${x.episode_number}`;
   const image=x.still_path?`https://image.tmdb.org/t/p/w780${esc(x.still_path)}`:(video?.thumbnail?esc(video.thumbnail):'');
-  return `<button class="episode-card" data-episode-play="${esc(vid)}" data-episode-season="${state.season}" data-episode-number="${+x.episode_number}" ${future?'disabled':''}>${image?`<img loading="lazy" src="${image}" alt="">`:'<span class="episode-placeholder"></span>'}<span><span class="episode-name">${+x.episode_number}. ${esc(title)}</span><span class="episode-meta">${date?'Aired: '+episodeDate(date):'Air date not announced'}${x.runtime?' · '+x.runtime+' min':''}</span>${future?`<span class="episode-status">${date?'Unaired · Coming up':'Upcoming · Air date TBA'}</span>`:`<span class="episode-status">${date&&date<=today?'Aired':'Release date pending'}</span>`}</span></button>`
+  const episodeKey=`${state.season}:${+x.episode_number}`;
+  return `<div class="episode-entry"><button class="episode-card" data-episode-play="${esc(vid)}" data-episode-season="${state.season}" data-episode-number="${+x.episode_number}" ${future?'disabled':''}>${image?`<img loading="lazy" src="${image}" alt="">`:'<span class="episode-placeholder"></span>'}<span><span class="episode-name">${+x.episode_number}. ${esc(title)}</span><span class="episode-meta">${date?'Aired: '+episodeDate(date):'Air date not announced'}${x.runtime?' · '+x.runtime+' min':''}</span>${future?`<span class="episode-status">${date?'Unaired · Coming up':'Upcoming · Air date TBA'}</span>`:`<span class="episode-status">${date&&date<=today?'Aired':'Release date pending'}</span>`}</span></button><div class="episode-source-actions"><button class="btn small" data-find-selected-episode-sources="${episodeKey}">Find watch sources</button><div class="episode-sources" data-episode-source-results="${episodeKey}" aria-live="polite"></div></div></div>`
  }).join(''):'<p class="mute">No episode information is available for this season.</p>';
  if(focusEpisode)list.querySelector('[data-episode-play]:not(:disabled)')?.focus();
 };
@@ -962,6 +964,7 @@ const detailWithEpisodeBrowser=detail;
 detail=async function(id){await detailWithEpisodeBrowser(id);if(!cur||cur.meta.id!==id||cur.meta.type!=='series')return;await buildEpisodeBrowser(id)};
 
 document.addEventListener('click',e=>{const b=e.target.closest('[data-episode-play]');if(!b||b.disabled)return;const id=b.dataset.episodePlay;const ep=cur?.eps.find(x=>x.id===id)||{id,season:Number(b.dataset.episodeSeason),episode:Number(b.dataset.episodeNumber),name:b.querySelector('.episode-name')?.textContent||''};cur.vid=id;if(!cur.eps.some(x=>x.id===id))cur.eps.push(ep);streams('series',id)});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-find-selected-episode-sources]');if(!b)return;const key=b.dataset.findSelectedEpisodeSources,results=b.parentElement.querySelector(`[data-episode-source-results=\"${key}\"]`);if(!results)return;searchUpcomingEpisodeSources(b,cur?.meta?.id,key,results)});
 // Keep directional focus inside the season/episode browser. Left returns to the selected season;
 // Up/down browses the focused column. A season changes only on Enter or an explicit click.
 document.addEventListener('keydown',e=>{
