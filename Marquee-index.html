@@ -753,6 +753,42 @@ detail=async function(id){await legacyDetail(id);if(!cur||cur.meta.id!==id)retur
   const [d,credits,videos,similar]=await Promise.all([tmdb(k+'/'+m.id),tmdb(k+'/'+m.id+'/credits'),tmdb(k+'/'+m.id+'/videos'),tmdb(k+'/'+m.id+'/similar')]);
   const trailer=(videos.results||[]).find(v=>v.site==='YouTube'&&v.type==='Trailer'&&v.official)|| (videos.results||[]).find(v=>v.site==='YouTube'&&v.type==='Trailer');
   tools.innerHTML=`<h2>Ratings &amp; details</h2><p><b>TMDB:</b> ${Number(d.vote_average||0).toFixed(1)}/10 (${Number(d.vote_count||0).toLocaleString()} votes) · <b>Popularity:</b> ${Math.round(d.popularity||0)}</p><p><b>Genres:</b> ${esc((d.genres||[]).map(x=>x.name).join(', ')||'Not listed')}</p><p><b>Overview:</b> ${esc(d.overview||base.description||'No overview available.')}</p>${trailer?`<p><a class="btn" target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=${esc(trailer.key)}">Watch trailer</a></p>`:''}<h2>Cast</h2><div class="cast-list">${(credits.cast||[]).slice(0,12).map(x=>`<span class="cast-chip">${esc(x.name)} <small>as ${esc(x.character||'')}</small></span>`).join('')||'<span class="mute">Cast unavailable.</span>'}</div><h2>Key crew</h2><p>${esc((credits.crew||[]).filter(x=>['Director','Creator','Writer'].includes(x.job)).slice(0,8).map(x=>x.name+' ('+x.job+')').join(' · ')||'Not listed')}</p><h2>Similar titles</h2><div class="row">${(similar.results||[]).slice(0,14).map(x=>tmdbCard(x,k)).join('')}</div>`;
+  // Detail-level unreleased-content search. Only surface the action when TMDB
+  // indicates a future release, an upcoming episode, or a show with future seasons.
+  const today=new Date().toISOString().slice(0,10);
+  const futureDate=x=>!!x&&x>today;
+  const futureSeasons=(d.seasons||[]).filter(x=>futureDate(x.air_date));
+  const hasUnaired= k==='movie'
+    ? futureDate(d.release_date)||['In Production','Post Production','Planned'].includes(d.status)
+    : !!(d.next_episode_to_air&&futureDate(d.next_episode_to_air.air_date))||futureSeasons.length>0;
+  if(hasUnaired){
+   const action=document.createElement('section');action.className='item';action.id='unreleased-search';
+   action.innerHTML=`<h2>${k==='tv'?'Unaired episode search':'Unreleased movie search'}</h2><p class="mute">TMDB may contain unconfirmed, changing, delayed, or cancelled projects. Search results are not confirmation that content will be released or available to watch.</p><button class="btn" id="search-unreleased">Search ${k==='tv'?'unaired episodes & future seasons':'unreleased / upcoming entries'}</button><div id="unreleased-results" aria-live="polite"></div>`;
+   tools.append(action);
+   action.querySelector('#search-unreleased').onclick=async()=>{
+    if(!confirm('Search TMDB for unreleased content related to this title? Dates and listings may be speculative, change, or be cancelled. Results do not guarantee release or streaming availability. Continue?'))return;
+    const button=action.querySelector('#search-unreleased'),out=action.querySelector('#unreleased-results');button.disabled=true;out.innerHTML='<p class="mute">Searching TMDB…</p>';
+    try{
+     if(k==='tv'){
+      const detailData=await tmdb('tv/'+m.id);
+      const seasons=(detailData.seasons||[]).filter(x=>Number(x.season_number)>0);
+      const upcoming=[];
+      for(const season of seasons){
+       const seasonData=await tmdb(`tv/${m.id}/season/${season.season_number}`);
+       for(const ep of seasonData.episodes||[])if(!ep.air_date||futureDate(ep.air_date))upcoming.push({...ep,season_number:season.season_number});
+      }
+      const dedup=[...new Map(upcoming.map(ep=>[`${ep.season_number}:${ep.episode_number}`,ep])).values()];
+      out.innerHTML=dedup.length?`<h3>Unaired episodes found: ${dedup.length}</h3>${dedup.sort((a,b)=>a.season_number-b.season_number||a.episode_number-b.episode_number).map(ep=>`<div class="item"><b>S${ep.season_number} E${ep.episode_number} · ${esc(ep.name||'Untitled episode')}</b><p class="mute">${ep.air_date?'Expected air date: '+esc(ep.air_date):'Air date not announced'}</p><p>${esc(ep.overview||'No episode synopsis available.')}</p></div>`).join('')}`:'<p class="mute">No unaired episodes were returned by TMDB for the currently listed seasons.</p>';
+     }else{
+      const found=await tmdb('search/movie',{query:d.title||base.name,include_adult:false,page:1});
+      const upcoming=(found.results||[]).filter(x=>!x.release_date||futureDate(x.release_date));
+      out.innerHTML=upcoming.length?`<h3>Unreleased / upcoming matches</h3>${upcoming.map(x=>`<div class="item"><b>${esc(x.title||'Untitled')}</b><p class="mute">${x.release_date?'Release date: '+esc(x.release_date):'Release date not announced'}</p><p>${esc(x.overview||'No synopsis available.')}</p></div>`).join('')}`:'<p class="mute">No unreleased or upcoming matching entries were returned by TMDB.</p>';
+     }
+    }catch(err){out.innerHTML=`<p class="mute">Search failed: ${esc(err.message||'TMDB request failed.')}</p>`}
+    finally{button.disabled=false}
+   };
+  }
+
  }catch(e){tools.innerHTML='<h2>Title information</h2><p class="mute">Additional metadata could not be loaded. Playback and your library remain available.</p>'}
 };
 
