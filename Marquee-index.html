@@ -566,11 +566,12 @@ async function streams(type,id){
 async function go(v){const t=++turn;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));scrollTo(0,0);await views[v](t)}
 const fail=()=>app.innerHTML='<p>Couldn\'t load this. Check your connection, then tap Home.</p>';
 document.addEventListener('click',e=>{
- const el=e.target.closest('[data-v],[data-id],[data-ep],[data-play],[data-vlc],[data-term],[data-clear],[data-remove]');if(!el)return;const d=el.dataset;
+ const el=e.target.closest('[data-v],[data-id],[data-ep],[data-play],[data-vlc],[data-copy-url],[data-term],[data-clear],[data-remove]');if(!el)return;const d=el.dataset;
  if(d.v)go(d.v).catch(fail);
  else if(d.id)detail(d.id).catch(fail);
  else if(d.ep)streams('series',d.ep);
  else if(d.play)play(d.play);
+ else if(d.copyUrl){navigator.clipboard?.writeText(d.copyUrl).then(()=>note('Source link copied.')).catch(()=>note('Could not copy the link.'));}
  else if('vlc' in d){const i=cur.eps.findIndex(x=>x.id===cur.vid),ep=cur.eps[i];
   save('pending',[{meta:cur.meta,vid:cur.vid,mins:cur.mins,eps:i<0?[]:cur.eps.slice(i,i+2).map(x=>({id:x.id,season:x.season,episode:x.episode})),label:cur.meta.name+(ep?` S${ep.season} E${ep.episode}`:'')}])}
  else if(d.term){q.value=d.term;f.requestSubmit()}
@@ -741,6 +742,28 @@ views.watching=()=>{const a=Object.values(statusData()).filter(x=>x.status==='wa
 views.watched=()=>{const a=Object.values(statusData()).filter(x=>x.status==='watched').map(x=>x.meta).filter(Boolean);app.innerHTML='<h1>Watched</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Completed titles will appear here.</p>')};
 const oldSaved=views.saved;views.saved=()=>{const own=load('saved'),status=Object.entries(statusData()).filter(([,x])=>x.status==='watchlist').map(([id,x])=>x.meta).filter(Boolean),a=uniqueTitles([...own,...status,...load('library').filter(x=>!own.some(o=>o.id===x.id))]);app.innerHTML='<h1>Watchlist</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Save a title or mark it To Watch to build your watchlist.</p>')};
 
+// Search connected Stremio add-ons for a specific future episode. Stremio series
+// stream IDs use the show's IMDb ID followed by :season:episode.
+async function searchUpcomingEpisodeSources(button, seriesImdbId, seasonEpisode){
+ const [season,episode]=seasonEpisode.split(':').map(Number);
+ const out=document.getElementById(`episode-sources-${season}-${episode}`);if(!out)return;
+ const addons=accountAddons();button.disabled=true;out.innerHTML='<p class="mute">Checking your connected add-ons for this episode…</p>';
+ const streamId=`${seriesImdbId}:${season}:${episode}`,found=new Map();let failed=0,left=addons.length;
+ try{
+  await Promise.all(addons.map(async addon=>{
+   try{
+    const response=await get(`${addon.base}/stream/series/${encodeURIComponent(streamId)}.json`);
+    for(const item of response.streams||[]){const url=item.url||item.externalUrl;if(/^https?:\/\//i.test(url||''))found.set(url,{...item,provider:addon.name});}
+   }catch(err){if(err.message!=='404')failed++;}
+   left--;
+  }));
+  if(!out.isConnected)return;
+  const rows=[...found.values()].sort((a,b)=>rank(b)-rank(a));
+  out.innerHTML=rows.length?`<h4>${rows.length} source${rows.length===1?'':'s'} found</h4>${rows.map(item=>{const url=item.url||item.externalUrl,label=item.name||item.title||item.description||'Playable source';return `<div class="item source-card"><b>${esc(item.provider||'Stremio add-on')}</b><p>${esc(label)}</p><div class="source-actions">${item.url?`<a class="btn" data-vlc href="vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(url)}">Open in VLC</a><button data-play="${esc(url)}">Play here</button><button data-copy-url="${esc(url)}">Copy link</button>`:`<a class="btn" target="_blank" rel="noopener" href="${esc(url)}">Open source</a>`}</div></div>`}).join('')}`:`<p class="mute">No playable sources were returned for S${season} E${episode} by your connected add-ons.${addons.length?' '+failed+' add-on(s) failed to respond.':' Add a Stremio catalog/stream add-on in Settings first.'} This is common for episodes that have not aired yet; try again closer to release.</p>`;
+ }catch(err){out.innerHTML=`<p class="mute">Source search failed: ${esc(err.message||'Unknown error')}</p>`;}
+ finally{button.disabled=false;}
+}
+
 // Full title details: TMDB ratings, cast, crew, trailer and similar titles are enhancements, not dependencies.
 const legacyDetail=detail;
 detail=async function(id){await legacyDetail(id);if(!cur||cur.meta.id!==id)return;const base=items[id],kind=base.type==='series'?'tv':'movie';
@@ -778,7 +801,8 @@ detail=async function(id){await legacyDetail(id);if(!cur||cur.meta.id!==id)retur
        for(const ep of seasonData.episodes||[])if(!ep.air_date||futureDate(ep.air_date))upcoming.push({...ep,season_number:season.season_number});
       }
       const dedup=[...new Map(upcoming.map(ep=>[`${ep.season_number}:${ep.episode_number}`,ep])).values()];
-      out.innerHTML=dedup.length?`<h3>Unaired episodes found: ${dedup.length}</h3>${dedup.sort((a,b)=>a.season_number-b.season_number||a.episode_number-b.episode_number).map(ep=>`<div class="item"><b>S${ep.season_number} E${ep.episode_number} · ${esc(ep.name||'Untitled episode')}</b><p class="mute">${ep.air_date?'Expected air date: '+esc(ep.air_date):'Air date not announced'}</p><p>${esc(ep.overview||'No episode synopsis available.')}</p></div>`).join('')}`:'<p class="mute">No unaired episodes were returned by TMDB for the currently listed seasons.</p>';
+      out.innerHTML=dedup.length?`<h3>Unaired episodes found: ${dedup.length}</h3><p class="mute">Use Find watch sources on an episode to query your connected Stremio add-ons for playable links. A result is only available if an add-on has indexed a source.</p>${dedup.sort((a,b)=>a.season_number-b.season_number||a.episode_number-b.episode_number).map(ep=>`<div class="item"><b>S${ep.season_number} E${ep.episode_number} · ${esc(ep.name||'Untitled episode')}</b><p class="mute">${ep.air_date?'Expected air date: '+esc(ep.air_date):'Air date not announced'}</p><p>${esc(ep.overview||'No episode synopsis available.')}</p><button class="btn" data-find-episode-sources="${ep.season_number}:${ep.episode_number}">Find watch sources</button><div class="episode-sources" id="episode-sources-${ep.season_number}-${ep.episode_number}"></div></div>`).join('')}`:'<p class="mute">No unaired episodes were returned by TMDB for the currently listed seasons.</p>';
+      out.querySelectorAll('[data-find-episode-sources]').forEach(sourceButton=>sourceButton.onclick=()=>searchUpcomingEpisodeSources(sourceButton, id, sourceButton.dataset.findEpisodeSources));
      }else{
       const found=await tmdb('search/movie',{query:d.title||base.name,include_adult:false,page:1});
       const upcoming=(found.results||[]).filter(x=>!x.release_date||futureDate(x.release_date));
