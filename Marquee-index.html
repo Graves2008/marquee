@@ -123,6 +123,20 @@ button,.btn{border-radius:12px;cursor:pointer}button:focus-visible{outline:2px s
 .mq-search-wrap{max-width:1100px}.mq-searchbar{display:flex;gap:10px;align-items:center;padding:8px;background:#141923;border:1px solid var(--line);border-radius:18px}.mq-searchbar input{flex:1;min-width:0;background:transparent;border:0;box-shadow:none;font-size:18px}.mq-searchbar button{background:#a78bfa;color:#100d1a;padding:12px 20px}.mq-search-tabs{display:flex;gap:8px;margin:16px 0 22px;flex-wrap:wrap}.mq-search-tabs button{background:#151a24;color:#aeb5c5;border:1px solid var(--line);padding:8px 15px}.mq-search-tabs button.active{background:rgba(167,139,250,.18);color:#fff;border-color:rgba(167,139,250,.5)}.mq-search-status{color:var(--mute);font-size:13px;margin:14px 0}.mq-search-results{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:16px}.mq-search-card{display:block;text-align:left;padding:0;background:#131722;color:#f4f6fb;border:1px solid var(--line);border-radius:15px;overflow:hidden;min-width:0}.mq-search-card img{display:block;width:100%;aspect-ratio:2/3;object-fit:cover;background:#202532}.mq-search-card .mq-card-meta{padding:10px 11px}.mq-search-card strong{display:block;font-size:14px;line-height:1.3}.mq-search-card small{display:block;color:#9ba3b5;margin-top:5px}
 @media(max-width:850px){body{padding:16px 14px 92px}nav{top:auto;bottom:0;left:0;right:0;width:auto;height:70px;flex-direction:row;overflow-x:auto;gap:2px;padding:6px 5px calc(6px + env(safe-area-inset-bottom));border-right:0;border-top:1px solid var(--line)}nav .mq-brand,nav .mq-nav-label,nav .mq-nav-foot{display:none}nav button{flex:0 0 auto;text-align:center;font-size:11px;padding:10px 12px}.mq-searchbar{gap:5px}.mq-searchbar button{padding:11px 13px}.mq-results{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
+
+/* TVmaze lifecycle and catalogue panel */
+.tvmaze-status{display:inline-flex;padding:7px 11px;border-radius:999px;font-size:12px;font-weight:800;border:1px solid #a78bfa66;background:#a78bfa18;margin:4px 0 12px}
+.tvmaze-status.status-ended{border-color:#e2a16b77;background:#e2a16b18;color:#ffd3a6}
+.tvmaze-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:10px 0}
+.tvmaze-grid>div{padding:11px;border-radius:12px;background:#ffffff08;border:1px solid var(--line);min-width:0}
+.tvmaze-grid small{display:block;color:var(--mute);font-size:11px;margin-bottom:4px}.tvmaze-grid b{display:block;overflow-wrap:anywhere}
+.tvmaze-next{padding:12px;border-radius:12px;background:#7c72df16;border:1px solid #a78bfa38;margin:12px 0}
+.tvmaze-next p{margin:5px 0}.tvmaze-credit{font-size:11px;color:var(--mute)}.tvmaze-credit a{color:#c9c0ff}
+.tvmaze-episodes{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}.tvmaze-episodes summary{cursor:pointer;font-weight:700}
+.tvmaze-season{padding:10px 0;border-bottom:1px solid var(--line)}.tvmaze-season>span{float:right;color:var(--mute);font-size:12px}
+.tvmaze-episode{display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:12px}.tvmaze-episode small{color:var(--mute);white-space:nowrap}
+@media(min-width:760px){.tvmaze-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
 </style>
 <style id="marquee-4k-visual-layer">
 /* 4K-ready presentation: preserve readable proportions while using more of large displays. */
@@ -764,6 +778,78 @@ async function searchUpcomingEpisodeSources(button, seriesImdbId, seasonEpisode,
  finally{button.disabled=false;}
 }
 
+
+/* TVmaze public metadata layer — no account or API key required.
+   TVmaze data is cached locally and attributed in the rendered interface. */
+const TVMAZE_ROOT='https://api.tvmaze.com';
+const TVMAZE_CACHE_PREFIX='marquee:tvmaze:v1:';
+const TVMAZE_CACHE_TTL=60*60*1000;
+async function tvmazeRequest(path, ttl=TVMAZE_CACHE_TTL){
+ const key=TVMAZE_CACHE_PREFIX+path;
+ try{
+  const cached=JSON.parse(localStorage.getItem(key)||'null');
+  if(cached&&cached.saved&&Date.now()-cached.saved<ttl)return cached.data;
+ }catch{}
+ const response=await fetch(TVMAZE_ROOT+path,{headers:{Accept:'application/json'}});
+ if(!response.ok)throw new Error(`TVmaze returned ${response.status}`);
+ const data=await response.json();
+ try{localStorage.setItem(key,JSON.stringify({saved:Date.now(),data}));}catch{}
+ return data;
+}
+const tvmazeEscape=v=>esc(v==null?'':String(v));
+function tvmazeDate(v){if(!v)return 'Not announced';const d=new Date(v+'T12:00:00');return Number.isNaN(+d)?v:d.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'});}
+function tvmazeLifecycle(show, episodes=[]){
+ const today=new Date().toISOString().slice(0,10),future=episodes.filter(e=>e.airdate&&e.airdate>today).sort((a,b)=>a.airdate.localeCompare(b.airdate));
+ const aired=episodes.filter(e=>e.airdate&&e.airdate<=today).sort((a,b)=>b.airdate.localeCompare(a.airdate));
+ let status=show.status||'Unknown';
+ let label=status;
+ if(status.toLowerCase()==='ended')label='Ended';
+ else if(status.toLowerCase()==='running')label=future.length?'Returning / upcoming episode scheduled':(show.schedule?.days?.length?'Currently airing':'Running — schedule not confirmed');
+ else if(status.toLowerCase()==='to be determined')label='Status to be determined';
+ else if(status.toLowerCase()==='in development')label='In development';
+ return {label,next:future[0]||null,last:aired[0]||null};
+}
+async function renderTVmazePanel(imdbId, fallbackName, host){
+ if(!host||!host.isConnected)return;
+ host.innerHTML='<h2>TV series database</h2><p class="mute">Checking TVmaze public metadata…</p>';
+ try{
+  let show=null;
+  if(/^tt\d+$/i.test(imdbId||'')){
+   try{show=await tvmazeRequest('/lookup/shows?imdb='+encodeURIComponent(imdbId));}catch{}
+  }
+  if(!show&&fallbackName){
+   const matches=await tvmazeRequest('/search/shows?q='+encodeURIComponent(fallbackName));
+   const norm=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+   const wanted=norm(fallbackName);
+   show=(matches||[]).map(x=>x.show).find(x=>norm(x.name)===wanted)||(matches||[])[0]?.show||null;
+  }
+  if(!show){host.innerHTML='<h2>TV series database</h2><p class="mute">No confident TVmaze match was found. Marquee will continue using its existing metadata sources.</p><p><a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a></p>';return;}
+  let episodes=show._embedded?.episodes;
+  if(!Array.isArray(episodes))episodes=await tvmazeRequest('/shows/'+show.id+'/episodes');
+  const lifecycle=tvmazeLifecycle(show,episodes);
+  const seasons=[...new Set(episodes.map(e=>e.season).filter(Number.isFinite))].sort((a,b)=>a-b);
+  const aired=episodes.filter(e=>e.airdate&&e.airdate<=new Date().toISOString().slice(0,10));
+  const future=episodes.filter(e=>e.airdate&&e.airdate>new Date().toISOString().slice(0,10)).sort((a,b)=>a.airdate.localeCompare(b.airdate));
+  const statusClass=/ended|cancelled/i.test(show.status||'')?'status-ended':'status-running';
+  host.innerHTML=`<h2>TV series database</h2>
+   <div class="tvmaze-status ${statusClass}">${tvmazeEscape(lifecycle.label)}</div>
+   <div class="tvmaze-grid">
+    <div><small>First aired</small><b>${tvmazeEscape(tvmazeDate(show.premiered))}</b></div>
+    <div><small>Last aired</small><b>${tvmazeEscape(tvmazeDate(lifecycle.last?.airdate))}</b></div>
+    <div><small>Finale / ended</small><b>${tvmazeEscape(tvmazeDate(show.ended))}</b></div>
+    <div><small>Seasons listed</small><b>${seasons.length||'—'}</b></div>
+    <div><small>Episodes listed</small><b>${episodes.length}</b></div>
+    <div><small>Network / platform</small><b>${tvmazeEscape(show.network?.name||show.webChannel?.name||'Not listed')}</b></div>
+   </div>
+   <div class="tvmaze-next">${lifecycle.next?`<b>Next listed episode</b><p>${tvmazeEscape(lifecycle.next.name)} · S${lifecycle.next.season} E${lifecycle.next.number}</p><p class="mute">${tvmazeEscape(tvmazeDate(lifecycle.next.airdate))}${lifecycle.next.airtime?' · '+tvmazeEscape(lifecycle.next.airtime):''}</p>`:future.length?'<p>Future episodes are listed.</p>':'<p class="mute">No future episode is currently listed by TVmaze.</p>'}</div>
+   <p class="mute">TVmaze lists ${aired.length} aired and ${future.length} future-dated episodes in its current episode catalogue. Schedule and status can change; “no future episode listed” does not prove cancellation.</p>
+   <p class="tvmaze-credit">TV metadata: <a href="${tvmazeEscape(show.url)}" target="_blank" rel="noopener">TVmaze — ${tvmazeEscape(show.name)}</a> · Public API · CC BY-SA</p>
+   <details class="tvmaze-episodes"><summary>Season and episode index</summary>${seasons.map(n=>{const eps=episodes.filter(e=>e.season===n).sort((a,b)=>(a.number||0)-(b.number||0));return `<div class="tvmaze-season"><b>Season ${n}</b><span>${eps.length} episodes</span><div>${eps.map(e=>`<div class="tvmaze-episode"><span>S${n} E${e.number??'—'} · ${tvmazeEscape(e.name||'Untitled')}</span><small>${tvmazeEscape(tvmazeDate(e.airdate))}</small></div>`).join('')}</div></div>`}).join('')||'<p class="mute">No season breakdown available.</p>'}</details>`;
+ }catch(err){
+  host.innerHTML=`<h2>TV series database</h2><p class="mute">TVmaze could not be reached right now. Existing Marquee metadata and playback are unaffected. ${tvmazeEscape(err.message)}</p><p><a href="https://www.tvmaze.com/api" target="_blank" rel="noopener">TVmaze API documentation</a></p>`;
+ }
+}
+
 // Full title details: TMDB ratings, cast, crew, trailer and similar titles are enhancements, not dependencies.
 const legacyDetail=detail;
 detail=async function(id){await legacyDetail(id);if(!cur||cur.meta.id!==id)return;const base=items[id],kind=base.type==='series'?'tv':'movie';
@@ -771,6 +857,7 @@ detail=async function(id){await legacyDetail(id);if(!cur||cur.meta.id!==id)retur
  const current=statusData()[id]?.status||'';
  const controls=document.createElement('div');controls.className='status-actions';controls.innerHTML=`<h2>My Library</h2><div class="status-grid"><button data-status="watchlist">To Watch</button><button data-status="watching">Watching</button><button data-status="watched">Watched</button><button data-status="clear">Clear Status</button></div><p id="status-msg" class="mute">${current?'Current status: '+esc(current):'Not in a personal list yet.'}</p>`;tools.after(controls);
  controls.querySelectorAll('[data-status]').forEach(b=>b.onclick=async()=>{const s=b.dataset.status;if(s==='clear'){const x=statusData();delete x[id];save(STATUS_KEY,x);document.getElementById('status-msg').textContent='Status cleared.';return}setStatus(id,s,base);if(s==='watched'){const c={...cur};localFinish(c);traktAdd(c)}document.getElementById('status-msg').textContent='Status: '+s;});
+ if(base.type==='series'){const tvmaze=document.createElement('section');tvmaze.id='tvmaze-database';tvmaze.className='item';tools.after(tvmaze);renderTVmazePanel(id,base.name||base.title,tvmaze);}
  if(!apiKeyReady()){tools.innerHTML='<h2>Title information</h2><p class="mute">Connect a TMDB API key in Browse to show ratings, cast, crew, trailers and similar titles.</p>';return}
  try{const f=await tmdb('find/'+id,{external_source:'imdb_id'}),m=(kind==='movie'?f.movie_results?.[0]:f.tv_results?.[0])||f.movie_results?.[0]||f.tv_results?.[0];if(!m){tools.innerHTML='<h2>Title information</h2><p class="mute">Additional metadata was not found.</p>';return}const k=f.movie_results?.length?'movie':'tv';
   const [d,credits,videos,similar]=await Promise.all([tmdb(k+'/'+m.id),tmdb(k+'/'+m.id+'/credits'),tmdb(k+'/'+m.id+'/videos'),tmdb(k+'/'+m.id+'/similar')]);
