@@ -1401,6 +1401,78 @@ views.saved=views.library;
 // Record the migration result for Control Center visibility without interrupting startup.
 if(!mqMigration.skipped){try{localStorage.setItem('marquee:2160:migration-report',JSON.stringify(mqMigration))}catch{}}
 
+
+/* Marquee Adaptive Experience — centralized device/profile policy. */
+(()=>{
+ const KEY='marquee:adaptive-experience:v1';
+ const defaults={mode:'auto',profile:'tv',performance:'balanced'};
+ const read=()=>{try{return {...defaults,...JSON.parse(localStorage.getItem(KEY)||'{}')}}catch{return {...defaults}}};
+ let config=read();
+ const detect=()=>{
+  const ua=navigator.userAgent||'',w=innerWidth||1024,h=innerHeight||768;
+  const tvUA=/AFT[A-Z0-9]*|Fire TV|Android TV|GoogleTV|SmartTV|BRAVIA|Tizen|webOS\.TV/i.test(ua);
+  const touch=navigator.maxTouchPoints>0||matchMedia('(pointer:coarse)').matches;
+  const hover=matchMedia('(hover:hover)').matches;
+  if(tvUA)return 'tv';
+  if(w<640)return 'mobile';
+  if(w<980&&touch)return 'tablet';
+  if(w<760)return 'mobile';
+  if(!hover&&touch&&w<1200)return 'tablet';
+  return 'desktop';
+ };
+ const active=()=>config.mode==='manual'?config.profile:detect();
+ const apply=()=>{
+  const profile=active(),perf=config.performance==='auto'?(profile==='tv'||profile==='mobile'?'light':'balanced'):config.performance;
+  document.documentElement.dataset.mqProfile=profile;
+  document.documentElement.dataset.mqPerformance=perf;
+  document.body.dataset.mqProfile=profile;
+  document.body.dataset.mqPerformance=perf;
+  document.documentElement.classList.toggle('mq-tv-mode',profile==='tv');
+  return {profile,perf,detected:detect()};
+ };
+ const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(config))}catch{}apply();renderReadout()};
+ const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const css=document.createElement('style');css.textContent=`
+ /* Profile-specific layout and input ergonomics */
+ body[data-mq-profile="tv"]{font-size:19px;padding:28px 42px 42px 286px}
+ body[data-mq-profile="tv"] nav{top:0;bottom:0;left:0;right:auto;width:252px;display:flex;flex-direction:column;align-items:stretch;gap:10px;padding:30px 16px;overflow-y:auto;border-right:1px solid var(--line);border-top:0}
+ body[data-mq-profile="tv"] nav button{min-height:60px;min-width:0;text-align:left;padding:16px 18px;font-size:17px}
+ body[data-mq-profile="tv"] button,body[data-mq-profile="tv"] a.btn{min-height:48px}
+ body[data-mq-profile="tv"] :focus-visible{outline-width:4px!important;outline-offset:5px!important;box-shadow:0 0 0 5px #a78bfa30}
+ body[data-mq-profile="tv"] .grid{grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:18px}
+ body[data-mq-profile="tv"] .row .p{flex-basis:190px}
+ body[data-mq-profile="desktop"]{padding-left:270px;padding-right:42px;padding-bottom:38px}
+ body[data-mq-profile="desktop"] nav{top:0;bottom:0;left:0;right:auto;width:238px;display:flex;flex-direction:column;align-items:stretch;padding:28px 14px;gap:8px;border-right:1px solid var(--line);border-top:0}
+ body[data-mq-profile="desktop"] nav button{text-align:left;min-height:46px}
+ body[data-mq-profile="tablet"]{padding:20px 22px 92px}
+ body[data-mq-profile="tablet"] nav{left:0;right:0;top:auto;bottom:0;width:auto;flex-direction:row;justify-content:flex-start;padding:7px 8px calc(7px + env(safe-area-inset-bottom))}
+ body[data-mq-profile="mobile"]{padding:12px 13px calc(92px + env(safe-area-inset-bottom))}
+ body[data-mq-profile="mobile"] nav{left:0;right:0;top:auto;bottom:0;width:auto;flex-direction:row;justify-content:flex-start;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+ body[data-mq-profile="mobile"] nav button{min-height:48px;font-size:11px}
+ body[data-mq-profile="compact"]{font-size:14px;padding:12px 12px 82px}
+ body[data-mq-profile="compact"] .grid{grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:7px}
+ body[data-mq-profile="compact"] .row .p{flex-basis:112px}
+ body[data-mq-performance="light"] *,body[data-mq-performance="light"] *:before,body[data-mq-performance="light"] *:after{animation-duration:.001ms!important;transition-duration:.001ms!important;scroll-behavior:auto!important}
+ body[data-mq-performance="light"]:before{display:none}
+ body[data-mq-performance="light"] .item{backdrop-filter:none!important;box-shadow:none!important}
+ body[data-mq-performance="quality"] .p img{image-rendering:auto}
+ .mq-adaptive-panel{border:1px solid var(--line);background:linear-gradient(145deg,#1b2140,#11172a);border-radius:18px;padding:17px;margin:14px 0}
+ .mq-adaptive-panel h2{margin:0 0 6px}.mq-adaptive-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+ .mq-adaptive-field{min-width:0}.mq-adaptive-field label{display:block;color:var(--mute);font-size:12px;font-weight:750;margin:0 0 6px}
+ .mq-adaptive-panel select{width:100%;min-height:46px}.mq-adaptive-status{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:13px;color:var(--mute);font-size:13px}
+ .mq-adaptive-actions{display:flex;flex-wrap:wrap;gap:9px;margin-top:13px}.mq-adaptive-actions button{min-height:44px}
+ @media(max-width:560px){.mq-adaptive-grid{grid-template-columns:1fr}}
+ `;document.head.append(css);
+ const renderReadout=()=>{const x=document.getElementById('mq-adaptive-status');if(!x)return;const a=apply();x.innerHTML=`<strong style="color:var(--ink)">Active experience: ${escape(a.profile.toUpperCase())}</strong><br>Detection: ${escape(a.detected)} · Performance: ${escape(a.perf)}<br><span>Mode: ${escape(config.mode==='auto'?'Automatic sensing':'Manual override')}. ${config.mode==='auto'?'Marquee will reassess when the display or input environment changes.':'Your selected profile takes priority over automatic detection.'}</span>`};
+ const panel=()=>`<section class="mq-adaptive-panel" id="mq-adaptive-panel"><div class="mq-eyebrow">MARQUEE ADAPTIVE EXPERIENCE</div><h2>Interface & device</h2><p class="mute">Choose how Marquee adapts its layout, navigation and performance to the device you are using.</p><div class="mq-adaptive-grid"><div class="mq-adaptive-field"><label for="mq-a-mode">Interface selection</label><select id="mq-a-mode"><option value="auto">Automatic device sensing</option><option value="manual">Manual selection</option></select></div><div class="mq-adaptive-field"><label for="mq-a-profile">Manual interface</label><select id="mq-a-profile"><option value="tv">TV / 10-foot interface</option><option value="mobile">Mobile / touch</option><option value="tablet">Tablet</option><option value="desktop">Desktop</option><option value="compact">Compact / low-space</option></select></div><div class="mq-adaptive-field"><label for="mq-a-performance">Performance profile</label><select id="mq-a-performance"><option value="auto">Automatic</option><option value="balanced">Balanced</option><option value="quality">Maximum visual quality</option><option value="light">Lightweight / low-resource</option></select></div></div><div class="mq-adaptive-status" id="mq-adaptive-status" aria-live="polite"></div><div class="mq-adaptive-actions"><button type="button" id="mq-a-preview">Preview selected profile</button><button type="button" id="mq-a-reset">Reset to automatic</button></div><p class="mute" style="font-size:12px;margin:10px 0 0">Automatic sensing uses browser/device hints, available input capabilities and viewport size. It does not use invasive device fingerprinting. Manual selection always wins.</p></section>`;
+ const originalAccount=views.account;
+ views.account=()=>{originalAccount();if(!document.getElementById('mq-adaptive-panel'))app.insertAdjacentHTML('beforeend',panel());const mode=document.getElementById('mq-a-mode'),profile=document.getElementById('mq-a-profile'),performance=document.getElementById('mq-a-performance');if(!mode)return;mode.value=config.mode;profile.value=config.profile;performance.value=config.performance;profile.disabled=config.mode!=='manual';mode.onchange=()=>{config.mode=mode.value;profile.disabled=config.mode!=='manual';save()};profile.onchange=()=>{config.profile=profile.value;if(config.mode==='manual')save()};performance.onchange=()=>{config.performance=performance.value;save()};document.getElementById('mq-a-preview').onclick=()=>{config.mode='manual';config.profile=profile.value;mode.value='manual';profile.disabled=false;save()};document.getElementById('mq-a-reset').onclick=()=>{config={...defaults,mode:'auto'};mode.value='auto';profile.value=defaults.profile;performance.value='balanced';profile.disabled=true;save()};renderReadout()};
+ apply();
+ let resizeTimer;addEventListener('resize',()=>{if(config.mode!=='auto')return;clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{apply();renderReadout()},180)});
+ for(const q of ['(pointer:coarse)','(hover:hover)']){try{matchMedia(q).addEventListener('change',()=>{if(config.mode==='auto'){apply();renderReadout()}})}catch{}}
+ window.MarqueeAdaptiveExperience={get settings(){return {...config}},detect,apply,reset(){config={...defaults,mode:'auto'};try{localStorage.setItem(KEY,JSON.stringify(config))}catch{}apply()}};
+})();
+
 window.Marquee2160Diagnostics={version:'2.0',interpret:typeof mqInterpret==='function'?mqInterpret:null,apiConfigured:apiKeyReady,searchModes:['all','movie','tv','person']};
 go('home').catch(fail);
 ask();poll();flush();
