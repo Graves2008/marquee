@@ -265,6 +265,29 @@ function keepToken(j,id){
 }
 try{const shared=JSON.parse(localStorage.getItem(TRAKT_SHARED_KEY)||'null');if(shared?.access_token&&shared?.refresh_token&&!load('trakt')[0])keepToken({access_token:shared.access_token,refresh_token:shared.refresh_token,expires_in:Math.max(60,Math.floor((shared.expires_at-Date.now())/1000)),username:shared.username},shared.client_id)}catch{}
 addEventListener('storage',e=>{if(e.key!==TRAKT_SHARED_KEY||!e.newValue)return;try{const shared=JSON.parse(e.newValue),current=load('trakt')[0];if(shared?.access_token&&shared?.refresh_token&&(current?.refresh!==shared.refresh_token||current?.access!==shared.access_token))keepToken({access_token:shared.access_token,refresh_token:shared.refresh_token,expires_in:Math.max(60,Math.floor((shared.expires_at-Date.now())/1000)),username:shared.username},shared.client_id)}catch{}});
+
+// Trakt is the cross-device source of truth for live watching and paused playback.
+const MQ_TRAKT_LIVE_KEY='marquee:2160:trakt-live:'+PROFILE;
+async function traktLiveSync(){
+ const auth=await token();if(!auth)return {connected:false};
+ const headers={'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':auth.id,Authorization:'Bearer '+auth.access};
+ const request=async path=>{const r=await fetch('https://api.trakt.tv/'+path,{headers});if(r.status===204)return null;const raw=await r.text();let data=null;try{data=raw?JSON.parse(raw):null}catch{}if(!r.ok)throw Error(data?.error_description||data?.error||('Trakt returned HTTP '+r.status+' for '+path));return data};
+ const [watching,playback]=await Promise.all([request('sync/watching'),request('sync/playback')]);
+ const normalize=(row,active=false)=>{if(!row)return null;const entity=row.movie||row.show||row.episode||row.item||row,show=row.show||null,ids=entity.ids||show?.ids||{},imdb=ids.imdb&&/^tt\d+$/.test(ids.imdb)?ids.imdb:null,tmdb=ids.tmdb?Number(ids.tmdb):null,type=row.movie?'movie':(row.episode||row.show)?'series':(entity.type==='movie'?'movie':'series'),id=imdb||`${type==='movie'?'movie':'series'}:${tmdb||ids.trakt||entity.title||entity.name}`;if(!id||id.endsWith(':undefined'))return null;return {id,name:entity.title||entity.name||show?.title||show?.name||'Currently watching',type,poster:'',year:entity.year||show?.year||'',progress:Number(row.progress)||0,pausedAt:row.paused_at||null,active,season:row.episode?.season,episode:row.episode?.number,episodeTitle:row.episode?.title||'',updated:Date.now(),source:'Trakt'};};
+ const current=normalize(watching,true),paused=(Array.isArray(playback)?playback:[]).map(x=>normalize(x,false)).filter(Boolean),snapshot={current,paused,checkedAt:new Date().toISOString()};
+ mqWrite(MQ_TRAKT_LIVE_KEY,snapshot);return {connected:true,...snapshot};
+}
+let mqTraktAutoSyncRunning=false,mqTraktRefreshTimer=null;
+async function marqueeStartupTraktSync(){
+ if(mqTraktAutoSyncRunning||!load('trakt')[0])return;mqTraktAutoSyncRunning=true;
+ try{await traktLiveSync();await traktLibrarySync();const state=mqRead(MQ_FULL_KEYS.syncState,{});mqWrite(MQ_FULL_KEYS.syncState,{...state,lastAutoSync:new Date().toISOString(),autoSyncError:null});if(window.mqCurrentRoute?.v==='watching'&&typeof views.watching==='function')views.watching();}
+ catch(err){const state=mqRead(MQ_FULL_KEYS.syncState,{});mqWrite(MQ_FULL_KEYS.syncState,{...state,lastAutoSyncAttempt:new Date().toISOString(),autoSyncError:String(err.message||err)});console.warn('Marquee automatic Trakt sync:',err)}
+ finally{mqTraktAutoSyncRunning=false}
+}
+function startMarqueeTraktAutoSync(){if(!mqTraktRefreshTimer)mqTraktRefreshTimer=setInterval(()=>{if(document.visibilityState==='visible'&&navigator.onLine)traktLiveSync().catch(err=>console.warn('Trakt live refresh:',err))},180000)}
+addEventListener('focus',()=>{if(navigator.onLine)traktLiveSync().catch(()=>{})});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&navigator.onLine)traktLiveSync().catch(()=>{})});
+
 async function token(){
  let t=load('trakt')[0];if(!t){try{const shared=JSON.parse(localStorage.getItem(TRAKT_SHARED_KEY)||'null');if(shared?.access_token&&shared?.refresh_token){t={id:shared.client_id,access:shared.access_token,refresh:shared.refresh_token,exp:Number(shared.expires_at)||Date.now()+60000};save('trakt',[t])}}catch{}}if(!t)return;
  if(Date.now()>t.exp-300000){
@@ -324,7 +347,7 @@ async function poll(){
  while((d=load('tdev')[0])&&Date.now()<d.until){
   await new Promise(r=>setTimeout(r,d.wait));
   try{const r=await tauth('device/token',{client_id:d.id,code:d.code,code_verifier:d.verifier});
-   if(r.ok){keepToken(await r.json(),d.id);save('tdev',[]);if(document.getElementById('tk'))views.account();break}
+   if(r.ok){keepToken(await r.json(),d.id);save('tdev',[]);if(document.getElementById('tk'))views.account();startMarqueeTraktAutoSync();marqueeStartupTraktSync();break}
    if([404,409,410,418].includes(r.status)){save('tdev',[]);break}
   }catch{}
  }
@@ -765,7 +788,7 @@ views.home=async function(t){
  if(t!==turn)return;
  const hero=(movies.metas||[])[0]||(shows.metas||[])[0];
  const local=Object.entries(progress()).map(([id,v])=>({id,name:v.meta?.name||id,type:v.meta?.type||'movie',poster:v.meta?.poster||'',lastVideo:v.lastVideo,updated:v.updated,position:Object.values(v).filter(z=>z&&typeof z==='object'&&!z.finished&&z.position>0).sort((a,b)=>(b.updated||0)-(a.updated||0))[0]?.position||0})).filter(x=>x.position>0).sort((a,b)=>b.updated-a.updated);
- const saved=load('saved'),watching=Object.entries(statusData()).filter(([,v])=>v.status==='watching').map(([id,v])=>v.meta||{id,name:id});
+ const saved=load('saved'),traktLive=mqRead(MQ_TRAKT_LIVE_KEY,{current:null,paused:[]}),watching=uniqueTitles([...(traktLive.current?[traktLive.current]:[]),...Object.entries(statusData()).filter(([,v])=>v.status==='watching').map(([id,v])=>v.meta||{id,name:id})]);
  const watched=Object.entries(statusData()).filter(([,v])=>v.status==='watched').map(([id,v])=>v.meta||{id,name:id});
  app.innerHTML=`${hero?`<div class="hero" style="--art:url('${encodeURI(hero.background||'https://images.metahub.space/background/large/'+hero.id+'/img').replace(/'/g,'%27')}')"><p class="eyebrow">FEATURED</p><h1>${esc(hero.name)}</h1><p>${esc(hero.releaseInfo||'')}</p><button data-id="${esc(hero.id)}">View title</button></div>`:'<h1>Marquee</h1>'}
  <div class="home-actions"><button data-v="studio">Open Discovery Studio</button><button data-v="browse">Explore movies &amp; series</button><button data-v="saved">My watchlist</button><button data-v="watching">Currently watching</button></div>
@@ -798,7 +821,7 @@ views.home=async function(t){
 };
 
 // Add library statuses without changing the existing saved-title schema.
-views.watching=()=>{const a=Object.values(statusData()).filter(x=>x.status==='watching').map(x=>x.meta).filter(Boolean);app.innerHTML='<h1>Currently Watching</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Titles marked as Watching will appear here.</p>')};
+views.watching=()=>{const local=Object.values(statusData()).filter(x=>x.status==='watching').map(x=>x.meta).filter(Boolean),live=mqRead(MQ_TRAKT_LIVE_KEY,{current:null,paused:[]}),current=live.current?[live.current]:[],paused=(live.paused||[]).filter(x=>!current.some(c=>c.id===x.id)),now=uniqueTitles(current),resume=uniqueTitles(paused);app.innerHTML='<h1>Currently Watching</h1>'+(now.length?`<h2>Watching now</h2><div class="grid">${list(now)}</div>`:'<p class="mute">Trakt does not currently report active playback.</p>')+(resume.length?`<h2>Paused · Ready to resume</h2><div class="grid">${list(resume)}</div>`:'')+(local.length?`<h2>Marquee status</h2><div class="grid">${list(local)}</div>`:'')+`<p class="mute">${live.checkedAt?'Last checked '+new Date(live.checkedAt).toLocaleString():'Connect Trakt and sync to load cross-device playback.'}</p>`};
 views.watched=()=>{const a=Object.values(statusData()).filter(x=>x.status==='watched').map(x=>x.meta).filter(Boolean);app.innerHTML='<h1>Watched</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Completed titles will appear here.</p>')};
 const oldSaved=views.saved;views.saved=()=>{const own=load('saved'),status=Object.entries(statusData()).filter(([,x])=>x.status==='watchlist').map(([id,x])=>x.meta).filter(Boolean),a=uniqueTitles([...own,...status,...load('library').filter(x=>!own.some(o=>o.id===x.id))]);app.innerHTML='<h1>Watchlist</h1>'+(a.length?`<div class="grid">${list(a)}</div>`:'<p class="mute">Save a title or mark it To Watch to build your watchlist.</p>')};
 
@@ -1671,7 +1694,7 @@ function mqCCRestore(data){
 // Capture phase prevents the older limited importer from processing this file first.
 document.addEventListener('change',async e=>{if(e.target.id!=='mq-cc-import-file'||!e.target.files?.[0])return;e.stopImmediatePropagation();const status=document.getElementById('mq-cc-data-status');try{const data=JSON.parse(await e.target.files[0].text()),r=mqCCRestore(data);if(status)status.textContent=`Backup merged successfully. ${r.titles} source title records processed; existing records retained.`;mqCCRender()}catch(err){if(status)status.textContent='Restore failed: '+err.message}},true);
 document.addEventListener('click',async e=>{
- if(e.target.id==='mq-manual-trakt-verify'){const client=document.getElementById('mq-manual-trakt-client')?.value.trim(),access=document.getElementById('mq-manual-trakt-value')?.value.trim(),out=document.getElementById('mq-manual-trakt-status');if(!client||!access){if(out)out.textContent='Enter both a Client ID and access token.';return}const b=e.target;b.disabled=true;b.textContent='Verifying…';try{const r=await fetch('https://api.trakt.tv/users/me',{headers:{'trakt-api-version':'2','trakt-api-key':client,Authorization:'Bearer '+access}});const raw=await r.text();let user={};try{user=raw?JSON.parse(raw):{}}catch{}if(!r.ok)throw Error(user.error_description||user.error||('Trakt returned HTTP '+r.status));save('trakt',[{id:client,access,refresh:'',exp:Number.MAX_SAFE_INTEGER,manual:true,username:user.username||user.name||'Trakt user'}]);try{localStorage.setItem('eezzee:v2:traktClientId',JSON.stringify(client));localStorage.setItem('eezzee:v2:traktToken',JSON.stringify({access_token:access,username:user.username||user.name||'Trakt user',manual:true}))}catch{}if(out)out.textContent='Verified. Trakt is connected using a manual token.';document.getElementById('mq-manual-trakt-value').value=''}catch(err){if(out)out.textContent='Verification failed: '+err.message}finally{b.disabled=false;b.textContent='Verify & save token'}return}
+ if(e.target.id==='mq-manual-trakt-verify'){const client=document.getElementById('mq-manual-trakt-client')?.value.trim(),access=document.getElementById('mq-manual-trakt-value')?.value.trim(),out=document.getElementById('mq-manual-trakt-status');if(!client||!access){if(out)out.textContent='Enter both a Client ID and access token.';return}const b=e.target;b.disabled=true;b.textContent='Verifying…';try{const r=await fetch('https://api.trakt.tv/users/me',{headers:{'trakt-api-version':'2','trakt-api-key':client,Authorization:'Bearer '+access}});const raw=await r.text();let user={};try{user=raw?JSON.parse(raw):{}}catch{}if(!r.ok)throw Error(user.error_description||user.error||('Trakt returned HTTP '+r.status));save('trakt',[{id:client,access,refresh:'',exp:Number.MAX_SAFE_INTEGER,manual:true,username:user.username||user.name||'Trakt user'}]);startMarqueeTraktAutoSync();marqueeStartupTraktSync();try{localStorage.setItem('eezzee:v2:traktClientId',JSON.stringify(client));localStorage.setItem('eezzee:v2:traktToken',JSON.stringify({access_token:access,username:user.username||user.name||'Trakt user',manual:true}))}catch{}if(out)out.textContent='Verified. Trakt is connected using a manual token.';document.getElementById('mq-manual-trakt-value').value=''}catch(err){if(out)out.textContent='Verification failed: '+err.message}finally{b.disabled=false;b.textContent='Verify & save token'}return}
  if(e.target.id==='mq-pref-save'){const p=mqRead(MQ_FULL_KEYS.preferences,{});p.minVotes=Math.max(0,Math.min(100000,Number(document.getElementById('mq-pref-votes')?.value)||0));p.theme=document.getElementById('mq-pref-theme')?.value||'cosmic';p.sections=[...document.querySelectorAll('[data-mq-pref-section]:checked')].map(x=>x.dataset.mqPrefSection);mqWrite(MQ_FULL_KEYS.preferences,p);document.getElementById('mq-pref-status').textContent='Preferences saved to this profile.';return}
  if(e.target.id==='mq-history-clear'){if(!confirm('Clear this profile’s search history?'))return;save('history',[]);mqWrite(MQ_FULL_KEYS.searchHistory,[]);mqCCRender();return}
  const query=e.target.closest('[data-mq-history-query]');if(query){go('search').then(()=>{const input=document.getElementById('mq-search-input');if(input){input.value=query.dataset.mqHistoryQuery;document.getElementById('mq-search-form')?.requestSubmit()}}).catch(fail);return}
@@ -1703,6 +1726,7 @@ go('home',true).catch(fail);
 mqCurrentRoute={type:'view',v:'home'};mqRouteDepth=0;history.replaceState({mqRoute:mqCurrentRoute},'');mqUpdateBack();
 ask();poll();flush();
 sync().catch(()=>{});
+startMarqueeTraktAutoSync();marqueeStartupTraktSync();
 </script>
 </body>
 </html>
